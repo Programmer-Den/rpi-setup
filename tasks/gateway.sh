@@ -10,7 +10,7 @@ TASKS+=("gateway|HTTPS gateway: :443 with Let's Encrypt, forwarded encrypted to 
 
 run_gateway() {
   : "${GATEWAY_UPSTREAM_PORT:=443}" "${GATEWAY_IMAGE:=caddy:2}"
-  local domain up name fp="" email="${GATEWAY_EMAIL:-}"
+  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan
   domain="$(gateway_domain "${GATEWAY_DOMAIN:-}")" ||
     die "Set GATEWAY_DOMAIN to the public name of this Pi, such as app.example.org (got '${GATEWAY_DOMAIN:-}'): it must point to your router's public address, and the router must forward TCP 443 to the Pi"
   up="${GATEWAY_UPSTREAM:-}"
@@ -27,6 +27,8 @@ run_gateway() {
   [[ -z "$email" || "$email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] ||
     die "GATEWAY_EMAIL must be an email address or empty (got '$email')"
   require_image_ref GATEWAY_IMAGE
+  lan="$(gateway_lan "${GATEWAY_LAN_ADDRESS:-}")" ||
+    die "GATEWAY_LAN_ADDRESS must be this Pi's IPv4 address in the LAN, such as 192.168.1.20, no, or empty for the Pi's own address (got '${GATEWAY_LAN_ADDRESS:-}')"
   gateway_check_port
   container_require_docker
   have openssl || apt_install openssl
@@ -40,7 +42,7 @@ run_gateway() {
   # sees the change and recreates it.
   container_pull "$dir"
   gateway_upstream_cert "$dir/upstream-cert.pem" "$up" "$GATEWAY_UPSTREAM_PORT" "$fp" "$name" && changed=1
-  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" | write_if_changed "$dir/Caddyfile" 0644; then
+  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" | write_if_changed "$dir/Caddyfile" 0644; then
     changed=1
   fi
   container_up "$dir" gateway "$changed"
@@ -53,6 +55,8 @@ run_gateway() {
     fi
   fi
   say "Gateway: https://$domain (the certificate from Let's Encrypt can take a minute; see: docker logs gateway)"
+  [[ -z "$lan" ]] ||
+    say "At home also: https://$lan (own certificate: the browser warns once; passkeys only work at https://$domain)"
   info 'The router must forward TCP 443 to this Pi; Let'"'"'s Encrypt checks the name over that port too.'
 }
 
@@ -140,35 +144,56 @@ gateway_fetch_cert() {
     openssl x509 -outform PEM 2>/dev/null
 }
 
-# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] - Caddy's configuration:
-# HTTPS for DOMAIN on 443 with a certificate from Let's Encrypt, proven over
-# 443 itself (TLS-ALPN), so port 80 stays with the web task or Pi-hole; no
-# redirect from port 80 either. Everything goes to the app at HOST:PORT over
-# HTTPS, trusting only the pinned certificate, checked for NAME (or HOST).
-# Caddy sets X-Forwarded-For to the client's address (it trusts no incoming
-# one), so the app can see who is calling. No admin API.
+# gateway_lan SETTING - the LAN address to answer on as well: SETTING when it
+# is an IPv4 address, this Pi's own address (pi_ip) when it is empty, nothing
+# for no/off/false/0. False for anything else, or when empty and the Pi has
+# no address.
+gateway_lan() {
+  case "${1,,}" in
+    no|off|false|0) return 0 ;;
+    '') pi_ip ;;
+    *) valid_ipv4 "$1" && printf '%s\n' "$1" ;;
+  esac
+}
+
+# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] - Caddy's
+# configuration: HTTPS for DOMAIN on 443 with a certificate from Let's
+# Encrypt, proven over 443 itself (TLS-ALPN), so port 80 stays with the web
+# task or Pi-hole; no redirect from port 80 either. With LAN, the Pi's LAN
+# address answers too, with a certificate from Caddy's own CA (browsers warn
+# once), for routers that cannot reach their own public address from inside
+# (no NAT loopback). Everything goes to the app at HOST:PORT over HTTPS,
+# trusting only the pinned certificate, checked for NAME (or HOST). Caddy sets
+# X-Forwarded-For to the client's address (it trusts no incoming one), so the
+# app can see who is calling. No admin API.
 gateway_caddyfile() {
-  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}"
+  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}"
   printf '# Managed by rpi-setup (tasks/gateway.sh); changes are overwritten.\n{\n'
   # Only HTTP/1.1 and HTTP/2: HTTP/3 would need UDP 443 open on the router
   # and the firewall, and browsers would try it first for nothing.
   printf '\tadmin off\n\tauto_https disable_redirects\n\tservers {\n\t\tprotocols h1 h2\n\t}\n'
   [[ -z "$email" ]] || printf '\temail %s\n' "$email"
-  cat <<EOF
+  # The container cannot (and should not) add Caddy's CA to the Pi's trust
+  # store. Long lifetimes, so the browser warning comes back about once a
+  # year, not with every renewal (Caddy's defaults are 12 hours and 7 days).
+  [[ -z "$lan" ]] ||
+    printf '\tskip_install_trust\n\tpki {\n\t\tca local {\n\t\t\tintermediate_lifetime 730d\n\t\t}\n\t}\n'
+  printf '}\n\n%s:443 {\n\ttls {\n\t\tissuer acme {\n\t\t\tdisable_http_challenge\n\t\t}\n\t}\n' "$domain"
+  gateway_proxy "$host" "$port" "$name"
+  printf '}\n'
+  if [[ -n "$lan" ]]; then
+    printf '\n%s:443 {\n\ttls {\n\t\tissuer internal {\n\t\t\tlifetime 365d\n\t\t}\n\t}\n' "$lan"
+    gateway_proxy "$host" "$port" "$name"
+    printf '}\n'
+  fi
 }
 
-$domain:443 {
-	tls {
-		issuer acme {
-			disable_http_challenge
-		}
-	}
-	reverse_proxy https://$host:$port {
-		transport http {
-			tls_trust_pool file /etc/caddy/upstream-cert.pem
-EOF
-  [[ -z "$name" ]] || printf '\t\t\ttls_server_name %s\n' "$name"
-  printf '\t\t}\n\t}\n}\n'
+# gateway_proxy HOST PORT [NAME] - the reverse_proxy block of a site.
+gateway_proxy() {
+  printf '\treverse_proxy https://%s:%s {\n\t\ttransport http {\n' "$1" "$2"
+  printf '\t\t\ttls_trust_pool file /etc/caddy/upstream-cert.pem\n'
+  [[ -z "${3:-}" ]] || printf '\t\t\ttls_server_name %s\n' "$3"
+  printf '\t\t}\n\t}\n'
 }
 
 # gateway_compose IMAGE - the compose file: Caddy on the host's network (it

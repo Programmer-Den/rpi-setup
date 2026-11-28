@@ -25,6 +25,7 @@ are shown and it is taken down again.
 | `GATEWAY_UPSTREAM_NAME` | empty: `GATEWAY_UPSTREAM` | Name in the app's certificate, when it is not the address itself, such as `app`. Sent to the app as the TLS server name and checked against its certificate. |
 | `GATEWAY_UPSTREAM_FINGERPRINT` | empty: the first one seen | SHA-256 fingerprint of the app's certificate, with or without colons. Empty: the certificate the app shows on the first run is pinned and its fingerprint printed, to compare. A new value pins the app's new certificate (see below). |
 | `GATEWAY_EMAIL` | empty | Email address Let's Encrypt writes to before a certificate expires (Caddy renews on its own, so this only matters when that fails). No account is made. |
+| `GATEWAY_LAN_ADDRESS` | empty: the Pi's own address | The Pi's IPv4 address in the LAN, where the gateway answers too, with a certificate from Caddy's own CA; `no` turns it off. See "At home" below. |
 | `GATEWAY_IMAGE` | `caddy:2` | Docker image of Caddy. |
 
 ## What it installs and changes
@@ -71,6 +72,19 @@ in your own settings file, not in this repository.
   address (for example for a login limit).
 - The task ends by asking the app for `/` through the pinned certificate and
   warns when it does not answer yet.
+
+## At home
+
+Many routers cannot reach their own public address from inside the network
+(no NAT loopback), so `https://GATEWAY_DOMAIN` works from outside but not at
+home. The gateway therefore also answers on the Pi's LAN address
+(`https://192.168.1.20`) and passes those requests on to the same app. That
+address gets a certificate from Caddy's own CA, which browsers do not know:
+they warn once, and the exception can be saved (the certificate lasts a
+year, so the warning comes back about that often). Things bound to the name,
+such as passkeys, only work at `GATEWAY_DOMAIN`. A local DNS entry (for
+example in Pi-hole) that points `GATEWAY_DOMAIN` to the Pi avoids all of
+this.
 
 ## Good to know
 
