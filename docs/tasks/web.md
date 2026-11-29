@@ -17,6 +17,7 @@ sudo bash setup.sh web
 | `WEB_DOCKER` | `no` | `yes` runs nginx in its own Docker container instead of the apt package ([below](#run-it-in-docker)). |
 | `WEB_IMAGE` | `nginx:stable-alpine` | Docker image for `WEB_DOCKER=yes`. |
 | `WEB_UPDATES` | `yes` | `yes` looks for updates every 6 hours and lists them on the start page ([below](#updates)); `no` turns the check off and removes it. |
+| `WEB_LINKS` | none | Cards for web pages on other devices in the network, under **On the network** on the start page ([below](#other-devices)). |
 
 ## What it installs and changes
 
@@ -85,6 +86,30 @@ container on the host network (it publishes no ports):
 
 `rpi-setup.link: "no"` hides a container from the list. Refresh the list
 right away with `sudo rpi-setup-web-links`.
+
+### Other devices
+
+`WEB_LINKS` adds cards for web pages that are not on the Pi, such as a NAS,
+a printer or another Pi, under **On the network** below the Pi's own cards.
+Each entry is `name | address | description`, entries separated by `;`:
+
+```bash
+WEB_LINKS="NAS | 192.168.1.20:5000 | Files and photos; Printer | https://printer.local/; Robin's Pi | 192.168.1.30:8080 | Start page"
+```
+
+- The address is `host:port` (opened as `http://`), or a full `http://` or
+  `https://` URL with a path. Host names, IPv4 and IPv6 addresses in
+  brackets (`[fd00::20]:8080`) work.
+- The description is optional (`Printer | 192.168.1.40`).
+- `;` and `|` cannot be part of a name or description; at most 20 links.
+- A bad entry stops the task before it changes anything, naming the entry.
+
+Every minute the same timer asks all addresses at once for any HTTP answer (2 s to
+connect, a self-signed certificate is fine) and gives the card a green dot
+when the device answers and a red one when it does not. The cards link the
+address as written, so the device has to be reachable from the browser too,
+not only from the Pi. Change the setting and run `sudo bash setup.sh web`
+(or `update.sh`) to update the cards.
 
 Below the cards, **Set up on this Pi** lists the rpi-setup tasks that
 finished on the Pi with their description, from `tasks.json`, next to a link
