@@ -11,6 +11,8 @@ run_web() {
   [[ -z "${WEB_PORT:-}" ]] || require_port WEB_PORT
   setting_on WEB_UPDATES || :  # dies unless yes or no
   [[ "$WEB_TITLE" != *[\<\>\&]* ]] || die "WEB_TITLE cannot contain <, > or & (got '$WEB_TITLE')"
+  local err
+  err="$(web_links_run_custom_parse "${WEB_LINKS:-}" 2>&1 >/dev/null)" || die "WEB_LINKS: $err"
   if setting_on WEB_DOCKER; then run_web_container; return; fi
   container_leave web
   local site=/etc/nginx/sites-available/default owner want cur
@@ -251,6 +253,10 @@ web_index_html() {
   <div id="page-overview">
     <div class="grid" id="services"></div>
     <p class="note" id="note">Looking for web pages on this Pi...</p>
+    <section id="links-box" hidden>
+      <h2>On the network</h2>
+      <div class="grid" id="links"></div>
+    </section>
     <section id="tasks-box" hidden>
       <div class="head"><h2>Set up on this Pi</h2>
         <a href="https://github.com/Programmer-Den/rpi-setup">rpi-setup on GitHub</a></div>
@@ -321,24 +327,33 @@ web_index_html() {
     return 'http://' + location.hostname + port + (s.path || '/');
   }
 
+  function card(s, href) {
+    var a = el('a', 'card');
+    a.href = href;
+    var name = el('div', 'name');
+    var dot = el('span', 'dot' + (s.up === true ? ' up' : s.up === false ? ' down' : ''));
+    dot.title = s.up === true ? 'answering' : s.up === false ? 'not answering' : '';
+    name.appendChild(dot);
+    name.appendChild(document.createTextNode(s.name));
+    a.appendChild(name);
+    if (s.description) a.appendChild(el('div', 'desc', s.description));
+    a.appendChild(el('div', 'addr', a.href.replace(/^http:\/\//, '').replace(/\/$/, '')));
+    return a;
+  }
+
   function render(data) {
     var list = Array.isArray(data.services) ? data.services : [];
+    var links = (Array.isArray(data.links) ? data.links : []).filter(function (l) {
+      return /^https?:\/\//.test(l.url || '');
+    });
     host.textContent = [data.host, data.ip].filter(Boolean).join(' \u00b7 ');
     grid.textContent = '';
-    list.forEach(function (s) {
-      var a = el('a', 'card');
-      a.href = link(s);
-      var name = el('div', 'name');
-      var dot = el('span', 'dot' + (s.up === true ? ' up' : s.up === false ? ' down' : ''));
-      dot.title = s.up === true ? 'answering' : s.up === false ? 'not answering' : '';
-      name.appendChild(dot);
-      name.appendChild(document.createTextNode(s.name));
-      a.appendChild(name);
-      if (s.description) a.appendChild(el('div', 'desc', s.description));
-      a.appendChild(el('div', 'addr', a.href.replace(/^http:\/\//, '')));
-      grid.appendChild(a);
-    });
+    list.forEach(function (s) { grid.appendChild(card(s, link(s))); });
     note.textContent = list.length ? '' : 'No other web pages on this Pi yet.';
+    var box = document.getElementById('links');
+    box.textContent = '';
+    links.forEach(function (l) { box.appendChild(card(l, l.url)); });
+    document.getElementById('links-box').hidden = !links.length;
   }
 
   // "45 s", "12 min", "3 h", "2 d" since the ISO time t, or "" if unknown.
@@ -884,9 +899,10 @@ web_links_script() {
   printf 'WL_OUT=%q\n' "$1"
   printf 'WL_DONE=%q\n' "${RPI_SETUP_DONE_FILE:-/var/lib/rpi-setup/tasks.done}"
   printf 'WL_TASKS=%q\n' "$(printf '%s\n' "${TASKS[@]}")"
+  printf 'WL_LINKS=%q\n' "${WEB_LINKS:-}"
   declare -f have container_dir task_in_container pihole_ftl pihole_web_ports write_if_changed \
     web_links_run_json web_links_run_known web_links_run_ports web_links_run_ip web_links_run_http \
-    web_links_run_entry web_links_run_list web_links_run_containers web_links_run_tasks web_links_run_teamspeak \
+    web_links_run_entry web_links_run_custom_parse web_links_run_custom web_links_run_list web_links_run_containers web_links_run_tasks web_links_run_teamspeak \
     web_links_run
   printf 'web_links_run\n'
 }
@@ -972,6 +988,68 @@ web_links_run_entry() {
   sep=$',\n'
 }
 
+# The links of WEB_LINKS ($1), one per line as "name<TAB>url<TAB>description":
+# entries separated by ";", each "name | address | description" (the
+# description is optional), the address an http(s) URL or "host:port" (taken
+# as http). Prints why on stderr and returns 1 at the first bad entry,
+# after the good ones before it.
+web_links_run_custom_parse() {
+  local entry name url desc n=0 entries=()
+  local url_re='^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/?#=&%:@+,!-]*)?$'
+  IFS=';' read -ra entries <<<"$1"
+  for entry in "${entries[@]}"; do
+    [[ "$entry" =~ [^[:space:]] ]] || continue
+    n=$((n + 1))
+    IFS='|' read -r name url desc <<<"$entry"
+    [[ "$desc" != *'|'* ]] || { printf 'entry %s has more than 3 parts: %s\n' "$n" "$entry" >&2; return 1; }
+    name="$(printf '%s' "$name" | tr -d '[:cntrl:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    url="$(printf '%s' "$url" | tr -d '[:cntrl:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    desc="$(printf '%s' "$desc" | tr -d '[:cntrl:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    [[ -n "$name" && -n "$url" ]] ||
+      { printf 'entry %s needs "name | address | description": %s\n' "$n" "$entry" >&2; return 1; }
+    [[ "$url" == *://* ]] || url="http://$url"
+    [[ "$url" =~ $url_re ]] ||
+      { printf 'entry %s: "%s" is not an http(s) address like 192.168.1.20:5000 or https://nas.local/\n' "$n" "$url" >&2; return 1; }
+    [[ -z "${BASH_REMATCH[3]}" ]] || (( 10#${BASH_REMATCH[3]#:} >= 1 && 10#${BASH_REMATCH[3]#:} <= 65535 )) ||
+      { printf 'entry %s: port %s is not between 1 and 65535\n' "$n" "${BASH_REMATCH[3]#:}" >&2; return 1; }
+    (( n <= 20 )) || { printf 'at most 20 links (got more)\n' >&2; return 1; }
+    printf '%s\t%s\t%s\n' "${name:0:60}" "$url" "${desc:0:160}"
+  done
+}
+
+# Print the "links" of services.json: every WEB_LINKS entry (WL_LINKS) with
+# "up" true when anything answers HTTP(S) at its address (a self-signed
+# certificate counts), false when nothing does, null without curl. All
+# addresses are asked at once, so devices that are off cost 3 s, not 3 s each.
+web_links_run_custom() {
+  local sep="" name url desc up i=0 n tmp
+  local -a lnames=() lurls=() ldescs=()
+  while IFS=$'\t' read -r name url desc; do
+    lnames+=("$name") lurls+=("$url") ldescs+=("$desc")
+  done < <(web_links_run_custom_parse "${WL_LINKS:-}" 2>/dev/null || true)
+  n=${#lurls[@]}
+  [[ $n -gt 0 ]] || return 0
+  tmp="$(mktemp -d)"
+  if have curl; then
+    for ((i = 0; i < n; i++)); do
+      curl -gks -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 3 \
+        "${lurls[i]%%#*}" >"$tmp/$i" 2>/dev/null &
+    done
+    wait
+  fi
+  for ((i = 0; i < n; i++)); do
+    up=null
+    if have curl; then
+      up=true
+      [[ "$(cat "$tmp/$i" 2>/dev/null)" =~ ^[1-5][0-9][0-9]$ ]] || up=false
+    fi
+    printf '%s{"name":%s,"description":%s,"url":%s,"up":%s}' "$sep" "$(web_links_run_json "${lnames[i]}")" \
+      "$(web_links_run_json "${ldescs[i]}")" "$(web_links_run_json "${lurls[i]}")" "$up"
+    sep=$',\n'
+  done
+  rm -rf "$tmp"
+}
+
 # Print services.json: Pi-hole (in its container or on the host), then every
 # running container, sorted by name, from one "docker inspect" of their
 # labels. A container's rpi-setup.link.* labels win; rpi-setup's own
@@ -1012,6 +1090,8 @@ web_links_run_list() {
       done < <(web_links_run_ports "$name")
     done < <(docker ps -q 2>/dev/null | xargs -r docker inspect -f "$fmt" 2>/dev/null | sed 's/<no value>//g' | sort)
   fi
+  printf '\n],"links":[\n'
+  web_links_run_custom
   printf '\n]}\n'
 }
 
