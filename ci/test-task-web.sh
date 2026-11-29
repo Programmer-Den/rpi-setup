@@ -150,11 +150,29 @@ assert_eq "page: ... and kept as index.html.old" "$old" "$(cat "$TMP/index.html.
 assert_contains "page: ... which is said" "kept as $TMP/index.html.old" "$out"
 assert_lacks "page: the new page has no old footer line" "$RPI_WEB_PAGE_OLD_FOOTER" "$(cat "$TMP/index.html")"
 
+# --- WEB_LINKS -------------------------------------------------------------------
+assert_eq "links: none by default" "" "$(web_links_run_custom_parse '')"
+assert_eq "links: name, address as http, description" $'Kim\thttp://kim.local:81\tGames' "$(web_links_run_custom_parse ' Kim | kim.local:81 | Games ')"
+bad_link() {
+  local out
+  out="$(web_links_run_custom_parse "$2" 2>&1 >/dev/null)" && { fail "$1: accepted"; return; }
+  assert_contains "$1" "$3" "$out"
+}
+bad_link "links: an entry needs an address" 'Sam' 'entry 1 needs'
+bad_link "links: no javascript: links" 'Sam | javascript:alert(1)' 'not an http(s) address'
+bad_link "links: no quotes in the address" 'Sam | http://a.local/"x' 'not an http(s) address'
+bad_link "links: the port is checked" 'Jo | jo.local:70000' 'port 70000'
+bad_link "links: at most three parts" 'Pat | pat.local | a | b' 'more than 3 parts'
+bad_link "links: the second entry is named" 'Pat | pat.local; Alex' 'entry 2'
+bad_link "links: at most 20" "$(printf 'A | a.local;%.0s' {1..21})" 'at most 20'
+
 # --- the service list script -----------------------------------------------------
 TASKS=("base|OS update, EEPROM firmware" "web|nginx with a start page" "docker|Docker Engine")
 RPI_SETUP_DONE_FILE="$TMP/tasks.done"
 printf '%s\n' docker base 'bad name' gone >"$RPI_SETUP_DONE_FILE"
+WEB_LINKS="NAS | 192.168.60.20:5050 | Files and photos; Printer|https://dead.local/ink?x=1 ;  ; Robin's Pi | [fd00::30]:8080/start/ | "
 web_links_script "$TMP/html/services.json" >"$TMP/web-links"
+unset WEB_LINKS
 assert_ok "script: valid bash" bash -n "$TMP/web-links"
 assert_contains "script: writes to the given file" "WL_OUT=$TMP/html/services.json" "$(cat "$TMP/web-links")"
 
@@ -206,6 +224,7 @@ cat >"$bin/curl" <<'EOF'
 url="${*: -1}"
 echo "$url" >>"${0%/*}/curl.log"
 case "$url" in
+  *dead.local*) printf '000'; exit 7 ;;
   *:5000/*) printf '000'; exit 7 ;;
   *:8081/*) printf '000'; exit 7 ;;
   *) printf '200' ;;
@@ -243,6 +262,20 @@ NetAlertX|Which devices are on the network, and when|20211|/|True'
 else
   skip "list: python3 not installed"
 fi
+if command -v python3 >/dev/null 2>&1; then
+  links="$(python3 -c '
+import json, sys
+for l in json.load(open(sys.argv[1]))["links"]:
+    print("%s|%s|%s|%s" % (l["name"], l["url"], l["description"], l["up"]))
+' "$TMP/html/services.json" 2>&1)" || links="not JSON: $links"
+  assert_eq "links: WEB_LINKS in order, host:port as http, with a dot from one request each" \
+'NAS|http://192.168.60.20:5050|Files and photos|True
+Printer|https://dead.local/ink?x=1||False
+Robin'"'"'s Pi|http://[fd00::30]:8080/start/||True' "$links"
+else
+  skip "links: python3 not installed"
+fi
+assert_contains "links: every address is asked" "https://dead.local/ink?x=1" "$(cat "$bin/curl.log")"
 assert_lacks "list: a hidden container is left out" '9001' "$json"
 assert_lacks "list: a port bound to localhost only is left out" '9999' "$json"
 assert_lacks "list: TeamSpeak is not a web page" '30033' "$json"
@@ -290,8 +323,9 @@ assert_eq "teamspeak: a stale summary is removed" no "$(test -e "$TMP/html/teams
 printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/docker"
 printf '#!/usr/bin/env bash\nexit 2\n' >"$bin/ip"
 rm -f "$opt/pihole/docker-compose.yml"
+web_links_script "$TMP/html/services.json" >"$TMP/web-links"
 assert_ok "script: runs without Docker" run_links
-assert_eq "list: empty without Docker or Pi-hole; the address from hostname -I without a route" $'{"host":"rasPi","ip":"192.168.60.10","services":[\n\n]}' "$(cat "$TMP/html/services.json")"
+assert_eq "list: empty without Docker or Pi-hole; the address from hostname -I without a route" $'{"host":"rasPi","ip":"192.168.60.10","services":[\n\n],"links":[\n\n]}' "$(cat "$TMP/html/services.json")"
 assert_eq "containers: empty without Docker" $'{"containers":[\n\n]}' "$(cat "$TMP/html/containers.json")"
 
 # --- the update check script -----------------------------------------------------
