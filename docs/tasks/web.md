@@ -104,7 +104,7 @@ WEB_LINKS="NAS | 192.168.1.20:5000 | Files and photos; Printer | https://printer
 - `;` and `|` cannot be part of a name or description; at most 20 links.
 - A bad entry stops the task before it changes anything, naming the entry.
 
-Every minute the same timer asks each address for any HTTP answer (2 s to
+Every minute the same timer asks all addresses at once for any HTTP answer (2 s to
 connect, a self-signed certificate is fine) and gives the card a green dot
 when the device answers and a red one when it does not. The cards link the
 address as written, so the device has to be reachable from the browser too,

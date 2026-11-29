@@ -1019,19 +1019,35 @@ web_links_run_custom_parse() {
 
 # Print the "links" of services.json: every WEB_LINKS entry (WL_LINKS) with
 # "up" true when anything answers HTTP(S) at its address (a self-signed
-# certificate counts), false when nothing does, null without curl.
+# certificate counts), false when nothing does, null without curl. All
+# addresses are asked at once, so devices that are off cost 3 s, not 3 s each.
 web_links_run_custom() {
-  local sep="" name url desc up code
+  local sep="" name url desc up i=0 n tmp
+  local -a lnames=() lurls=() ldescs=()
   while IFS=$'\t' read -r name url desc; do
+    lnames+=("$name") lurls+=("$url") ldescs+=("$desc")
+  done < <(web_links_run_custom_parse "${WL_LINKS:-}" 2>/dev/null || true)
+  n=${#lurls[@]}
+  [[ $n -gt 0 ]] || return 0
+  tmp="$(mktemp -d)"
+  if have curl; then
+    for ((i = 0; i < n; i++)); do
+      curl -gks -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 3 \
+        "${lurls[i]%%#*}" >"$tmp/$i" 2>/dev/null &
+    done
+    wait
+  fi
+  for ((i = 0; i < n; i++)); do
     up=null
     if have curl; then
-      code="$(curl -ks -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 3 "${url%%#*}" 2>/dev/null)" || true
-      if [[ "${code:-000}" == 000 ]]; then up=false; else up=true; fi
+      up=true
+      [[ "$(cat "$tmp/$i" 2>/dev/null)" =~ ^[1-5][0-9][0-9]$ ]] || up=false
     fi
-    printf '%s{"name":%s,"description":%s,"url":%s,"up":%s}' "$sep" "$(web_links_run_json "$name")" \
-      "$(web_links_run_json "$desc")" "$(web_links_run_json "$url")" "$up"
+    printf '%s{"name":%s,"description":%s,"url":%s,"up":%s}' "$sep" "$(web_links_run_json "${lnames[i]}")" \
+      "$(web_links_run_json "${ldescs[i]}")" "$(web_links_run_json "${lurls[i]}")" "$up"
     sep=$',\n'
-  done < <(web_links_run_custom_parse "${WL_LINKS:-}" 2>/dev/null || true)
+  done
+  rm -rf "$tmp"
 }
 
 # Print services.json: Pi-hole (in its container or on the host), then every
