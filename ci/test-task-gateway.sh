@@ -50,9 +50,31 @@ assert_contains "caddyfile: trusts only the pinned certificate" 'tls_trust_pool 
 assert_contains "caddyfile: the name in the app's certificate" 'tls_server_name app' "$cf"
 assert_lacks "caddyfile: no email line without one" 'email' "$(gateway_caddyfile app.example.org app-host 8443)"
 assert_lacks "caddyfile: no server name without one (the address is checked)" 'tls_server_name' "$(gateway_caddyfile app.example.org app-host 8443)"
+assert_lacks "caddyfile: no LAN site without an address" 'issuer internal' "$cf"
+assert_lacks "caddyfile: no trust store change without a LAN site" 'skip_install_trust' "$cf"
+cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20)"
+assert_contains "caddyfile: the LAN address on 443" $'\n192.168.1.20:443 {\n\ttls {\n\t\tissuer internal {\n\t\t\tlifetime 365d\n\t\t}\n\t}\n\treverse_proxy https://192.168.1.30:8443 {' "$cf"
+assert_contains "caddyfile: the CA outlives the LAN certificate" $'\t\t\tintermediate_lifetime 730d' "$cf"
+assert_contains "caddyfile: the domain keeps Let's Encrypt" $'\napp.example.org:443 {\n\ttls {' "$cf"
+assert_contains "caddyfile: Caddy's CA stays out of the trust store" $'\tskip_install_trust' "$cf"
+assert_eq "caddyfile: both sites trust only the pinned certificate" 2 "$(grep -c 'tls_trust_pool file /etc/caddy/upstream-cert.pem' <<<"$cf")"
+assert_eq "caddyfile: both sites check the app's name" 2 "$(grep -c 'tls_server_name app' <<<"$cf")"
+
+assert_eq "lan: an address" 192.168.1.20 "$(gateway_lan 192.168.1.20)"
+assert_eq "lan: no" "" "$(gateway_lan no)"
+assert_eq "lan: OFF" "" "$(gateway_lan OFF)"
+assert_fails "lan: not an address" gateway_lan pi.local
+assert_fails "lan: out of range" gateway_lan 192.168.1.256
+lan_with_ip() ( pi_ip() { echo 10.0.0.7; }; gateway_lan "" )
+lan_without_ip() ( pi_ip() { return 1; }; gateway_lan "" )
+assert_eq "lan: empty is the Pi's own address" 10.0.0.7 "$(lan_with_ip)"
+assert_fails "lan: empty without an address" lan_without_ip
+
 if command -v caddy >/dev/null 2>&1; then
   gateway_caddyfile app.example.org 192.168.1.30 8443 me@example.org app >"$TMP/Caddyfile"
   assert_ok "caddy accepts the Caddyfile" caddy adapt --config "$TMP/Caddyfile"
+  gateway_caddyfile app.example.org 192.168.1.30 8443 me@example.org app 192.168.1.20 >"$TMP/Caddyfile"
+  assert_ok "caddy accepts the Caddyfile with a LAN address" caddy adapt --config "$TMP/Caddyfile"
 else
   skip "caddy adapt (caddy missing)"
 fi
