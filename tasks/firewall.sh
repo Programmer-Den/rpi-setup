@@ -397,6 +397,13 @@ firewall_service_ports() {
   if [[ -f "$(container_dir gateway)/docker-compose.yml" ]]; then
     printf '443/tcp open gateway\n'
   fi
+  # WireGuard listens on the host and is meant for the internet.
+  if [[ -f /etc/wireguard/rpi-wg.interface ]]; then
+    load_task_config wireguard >/dev/null
+    : "${WIREGUARD_PORT:=51820}"
+    require_port WIREGUARD_PORT
+    printf '%s/udp open wireguard\n' "$WIREGUARD_PORT"
+  fi
   # The apps task's ports, from its compose file (one per app).
   if [[ -f "$(container_dir apps)/docker-compose.yml" ]]; then
     sed -n 's/^ *- "0\.0\.0\.0:\([0-9]*\):[0-9]*"$/\1\/tcp lan apps docker/p' "$(container_dir apps)/docker-compose.yml"

@@ -170,7 +170,7 @@ backup_run_paths() {
       [[ -f "$d/docker-compose.yml" || -f "$d/docker-compose.yml.disabled" ]] && printf '%s\n' "${d#"$root"/}"
     done
     for p in etc/pihole etc/samba/smb.conf var/lib/samba/private var/lib/rpi-setup \
-             etc/nginx/sites-available etc/ssh/sshd_config.d; do
+             etc/nginx/sites-available etc/ssh/sshd_config.d etc/wireguard; do
       printf '%s\n' "$p"
     done
     for p in "${BK_CONFIG_PATHS[@]}"; do
