@@ -21,7 +21,7 @@ assert_contains "backup registers its task" "backup|" "${TASKS[*]}"
 r="$tmp/root"
 mkdir -p "$r/opt/netalertx/data" "$r/opt/teamspeak/data" "$r/opt/other" \
          "$r/etc/pihole" "$r/etc/samba" "$r/var/lib/rpi-setup/uids" \
-         "$r/etc/ssh/sshd_config.d" "$r/home/pi/nas-share" "$r/srv/repo/config/local" "$r/srv/repo/config/tasks"
+         "$r/etc/ssh/sshd_config.d" "$r/etc/wireguard" "$r/home/pi/nas-share" "$r/srv/repo/config/local" "$r/srv/repo/config/tasks"
 touch "$r/opt/netalertx/docker-compose.yml" "$r/opt/teamspeak/docker-compose.yml" \
       "$r/home/pi/nas-share/big.iso" "$r/srv/repo/config/rpi-setup.env" "$r/srv/repo/config/tasks/web.env"
 printf '[global]\n   workgroup = WORKGROUP\n[nas-share]\n   # Managed by rpi-setup (SAMBA_* settings); re-run "setup.sh samba" to change.\n   path = /home/pi/nas-share\n   read only = no\n[other]\n   path = /srv/other\n' \
@@ -29,7 +29,7 @@ printf '[global]\n   workgroup = WORKGROUP\n[nas-share]\n   # Managed by rpi-set
 
 paths() { BK_ROOT="$r" BK_INCLUDE_SHARE="$1" BK_CONFIG_PATHS=("/srv/repo/config/rpi-setup.env" "/srv/repo/config/local" "/missing/config"); backup_run_paths | xargs; }
 assert_eq "backup_run_paths picks what exists (no share)" \
-    "opt/netalertx opt/teamspeak etc/pihole etc/samba/smb.conf var/lib/rpi-setup etc/ssh/sshd_config.d srv/repo/config/rpi-setup.env srv/repo/config/local" \
+    "opt/netalertx opt/teamspeak etc/pihole etc/samba/smb.conf var/lib/rpi-setup etc/ssh/sshd_config.d etc/wireguard srv/repo/config/rpi-setup.env srv/repo/config/local" \
     "$(paths no)"
 assert_contains "backup_run_paths adds the rpi-setup share when asked" \
     "srv/repo/config/local home/pi/nas-share" "$(paths yes)"
