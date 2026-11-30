@@ -3,7 +3,9 @@
 # the Pi, and the web pages it serves, through an encrypted tunnel, with only
 # one UDP port forwarded on the router. Its peers come from WIREGUARD_PEERS
 # and, optionally, from an app in the LAN that manages them
-# (WIREGUARD_PEERS_URL), fetched every minute.
+# (WIREGUARD_PEERS_URL), fetched every minute. Where the router cannot take
+# incoming connections, the Pi dials a relay (the relay task on a machine
+# with a public address, WIREGUARD_RELAY) that passes them on.
 # Settings: WIREGUARD_* in config/rpi-setup.env (names in config/tasks/wireguard.env).
 set -euo pipefail
 
@@ -13,6 +15,9 @@ WG_IFACE=rpi-wg
 WG_DIR=/etc/wireguard
 WG_SYNC_SCRIPT=/usr/local/sbin/rpi-setup-wireguard-sync
 WG_SYNC_UNIT=rpi-setup-wireguard-sync
+# The tunnel to the relay (tasks/relay.sh): the relay is .1, the Pi .2.
+WG_RELAY_IFACE=rpi-wg-relay
+WG_RELAY_NET=10.87.0
 # Fits in every network, also inside another tunnel (a relay) and on mobile
 # networks; the apps' configurations use the same.
 WG_MTU=1280
@@ -29,6 +34,13 @@ run_wireguard() {
   if [[ -n "${WIREGUARD_ENDPOINT:-}" ]]; then
     endpoint="$(wireguard_endpoint "$WIREGUARD_ENDPOINT" "$WIREGUARD_PORT")" ||
       die "WIREGUARD_ENDPOINT must be the name or IPv4 address the phones and laptops dial, with an optional :port, such as home.example.org or home.example.org:51820 (got '$WIREGUARD_ENDPOINT')"
+  fi
+  local relay="" relay_key="${WIREGUARD_RELAY_KEY:-}"
+  if [[ -n "${WIREGUARD_RELAY:-}" ]]; then
+    relay="$(wireguard_endpoint "$WIREGUARD_RELAY" 51821)" ||
+      die "WIREGUARD_RELAY must be the relay's name or IPv4 address with an optional :port (its RELAY_TUNNEL_PORT, default 51821), such as relay.example.org (got '$WIREGUARD_RELAY')"
+    [[ -z "$relay_key" ]] || wireguard_key_ok "$relay_key" ||
+      die "WIREGUARD_RELAY_KEY must be the relay's public key, which the relay task prints at its end (got '$relay_key')"
   fi
   if [[ -n "$url" ]]; then
     wireguard_url_ok "$url" ||
@@ -54,6 +66,13 @@ run_wireguard() {
   fi
 
   install -m 0700 -d "$WG_DIR"
+  if [[ -n "$relay" && -z "$relay_key" ]]; then
+    # The relay needs the Pi's key first (RELAY_PEER_KEY), and the Pi the
+    # relay's: make the Pi's now and stop until the relay's is set.
+    [[ -s "$WG_DIR/$WG_RELAY_IFACE.key" ]] || (umask 077 && wg genkey >"$WG_DIR/$WG_RELAY_IFACE.key")
+    say "The Pi's key for the relay: $(wg pubkey <"$WG_DIR/$WG_RELAY_IFACE.key")"
+    die "Set RELAY_PEER_KEY on the relay to the key above and run its relay task, then set WIREGUARD_RELAY_KEY here to the key the relay prints and run this task again"
+  fi
   local key="$WG_DIR/$WG_IFACE.key" pub pin=""
   if [[ ! -s "$key" ]]; then
     (umask 077 && wg genkey >"$key")
@@ -101,11 +120,52 @@ run_wireguard() {
     systemctl daemon-reload
   fi
 
+  wireguard_relay "$relay" "$relay_key"
+
   local n
   n="$(grep -c '^\[Peer\]' "$WG_DIR/$WG_IFACE.conf" || true)"
   say "WireGuard runs on UDP port $WIREGUARD_PORT, the Pi is ${WIREGUARD_ADDRESS%/*} in the tunnel, with $n peer(s)"
   say "The Pi's public key: $pub"
-  info "The router must forward UDP $WIREGUARD_PORT to this Pi. Phones and laptops send ${routes} through the tunnel."
+  if [[ -n "$relay" ]]; then
+    info "Phones and laptops send ${routes} through the tunnel, by way of the relay ${relay%:*}."
+  else
+    info "The router must forward UDP $WIREGUARD_PORT to this Pi. Phones and laptops send ${routes} through the tunnel."
+  fi
+}
+
+# wireguard_relay ENDPOINT KEY - the tunnel the Pi keeps open to the relay
+# at ENDPOINT (public key KEY), through which the relay passes the phones'
+# and laptops' packets on; with ENDPOINT empty, a tunnel from an earlier run
+# is taken down.
+wireguard_relay() {
+  local conf="$WG_DIR/$WG_RELAY_IFACE.conf" key="$WG_DIR/$WG_RELAY_IFACE.key"
+  if [[ -z "$1" ]]; then
+    if [[ -f "$conf" ]]; then
+      systemctl disable --now "wg-quick@$WG_RELAY_IFACE" >/dev/null 2>&1 || true
+      rm -f "$conf"
+      say 'The tunnel to the relay is off (WIREGUARD_RELAY is empty)'
+    fi
+    return 0
+  fi
+  if [[ ! -s "$key" ]]; then
+    (umask 077 && wg genkey >"$key")
+  fi
+  if wireguard_relay_conf "$1" "$2" "$(cat "$key")" | write_if_changed "$conf" 0600 ||
+    ! systemctl is-active --quiet "wg-quick@$WG_RELAY_IFACE"; then
+    systemctl enable "wg-quick@$WG_RELAY_IFACE" >/dev/null 2>&1 || true
+    systemctl restart "wg-quick@$WG_RELAY_IFACE" ||
+      die "The tunnel to the relay did not start; see: journalctl -u wg-quick@$WG_RELAY_IFACE"
+  fi
+  say "Tunnel to the relay $1 is up; the Pi's key for the relay (its RELAY_PEER_KEY): $(wg pubkey <"$key")"
+}
+
+# wireguard_relay_conf ENDPOINT KEY PRIVATE - the configuration of the
+# tunnel to the relay. It carries the phones' tunnels inside it, so it is
+# larger than theirs (MTU 1280 + 80 bytes of WireGuard); the keepalive holds
+# the router's mapping open so the relay can always reach the Pi.
+wireguard_relay_conf() {
+  printf '[Interface]\nAddress = %s.2/30\nPrivateKey = %s\nMTU = 1420\n\n' "$WG_RELAY_NET" "$3"
+  printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s.1/32\nPersistentKeepalive = 25\n' "$2" "$1" "$WG_RELAY_NET"
 }
 
 # --- wireguard helpers (unit tested in ci/test-task-wireguard.sh) ------------

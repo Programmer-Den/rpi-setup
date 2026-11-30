@@ -327,11 +327,16 @@ else
 fi
 
 # --- host/flash.sh: first_partition -------------------------------------------
+# The name rule only: without the stub, lsblk would list the partitions of a
+# real disk with that name on the machine running the tests (a runner's NVMe
+# disk starts with p13, for one).
+lsblk() { return 1; }
 assert_eq "first_partition sda"     "/dev/sda1"       "$(first_partition /dev/sda)"
 assert_eq "first_partition vda"     "/dev/vda1"       "$(first_partition /dev/vda)"
 assert_eq "first_partition mmcblk0" "/dev/mmcblk0p1"  "$(first_partition /dev/mmcblk0)"
 assert_eq "first_partition nvme0n1" "/dev/nvme0n1p1"  "$(first_partition /dev/nvme0n1)"
 assert_eq "first_partition loop0"   "/dev/loop0p1"    "$(first_partition /dev/loop0)"
+unset -f lsblk
 
 # --- host/flash.sh: confirm_device --------------------------------------------
 assert_fails "confirm_device rejects a non-block path" confirm_device /nonexistent/device
