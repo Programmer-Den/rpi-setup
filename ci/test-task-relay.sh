@@ -23,7 +23,8 @@ for bad in 0 65536 x 443/tcp '443;1'; do
 done
 
 # --- run_relay refuses bad settings before changing anything -----------------------------
-for setting in "RELAY_PEER_KEY=" "RELAY_PEER_KEY=nope" "RELAY_PORT=0" "RELAY_TUNNEL_PORT=51820" "RELAY_TCP_PORTS=x"; do
+peer=RELAY_PEER_KEY
+for setting in "$peer=" "$peer=nope" "RELAY_PORT=0" "RELAY_TUNNEL_PORT=51820" "RELAY_TCP_PORTS=x"; do
   out="$( (RELAY_PEER_KEY="$key"; export "${setting?}"; apt_install() { echo INSTALLED; }; run_relay) 2>&1 || true)"
   assert_lacks "run_relay: $setting stops before installing" INSTALLED "$out"
 done
