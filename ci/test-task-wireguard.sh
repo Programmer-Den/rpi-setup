@@ -141,4 +141,10 @@ assert_ok "run: --no-apply writes" run_script --no-apply
 assert_eq "run: --no-apply does not hand it over" 2 "$(wc -l <"$TMP/applied")"
 assert_eq "run: --no-apply wrote the peer" 2 "$(grep -c '^\[Peer\]' "$TMP/wg/rpi-wg.conf")"
 
+# --- the tunnel to the relay ----------------------------------------------------------
+rc="$(wireguard_relay_conf relay.example.org:51821 "$k3" PRIV)"
+assert_contains "relay conf: the Pi's address and key" $'[Interface]\nAddress = 10.87.0.2/30\nPrivateKey = PRIV\nMTU = 1420' "$rc"
+assert_contains "relay conf: the relay as peer, kept open" $'[Peer]\nPublicKey = '"$k3"$'\nEndpoint = relay.example.org:51821\nAllowedIPs = 10.87.0.1/32\nPersistentKeepalive = 25' "$rc"
+assert_eq "relay: default tunnel port" "relay.example.org:51821" "$(wireguard_endpoint relay.example.org 51821)"
+
 finish_tests
