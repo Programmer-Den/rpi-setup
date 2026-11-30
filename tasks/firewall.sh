@@ -404,6 +404,14 @@ firewall_service_ports() {
     require_port WIREGUARD_PORT
     printf '%s/udp open wireguard\n' "$WIREGUARD_PORT"
   fi
+  # The relay: the home Pi dials its tunnel port. The ports it passes on are
+  # forwarded, so the input chain never sees them.
+  if [[ -f /etc/wireguard/rpi-relay.conf ]]; then
+    load_task_config relay >/dev/null
+    : "${RELAY_TUNNEL_PORT:=51821}"
+    require_port RELAY_TUNNEL_PORT
+    printf '%s/udp open relay\n' "$RELAY_TUNNEL_PORT"
+  fi
   # The apps task's ports, from its compose file (one per app).
   if [[ -f "$(container_dir apps)/docker-compose.yml" ]]; then
     sed -n 's/^ *- "0\.0\.0\.0:\([0-9]*\):[0-9]*"$/\1\/tcp lan apps docker/p' "$(container_dir apps)/docker-compose.yml"

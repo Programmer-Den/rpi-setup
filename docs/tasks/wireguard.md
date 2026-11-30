@@ -25,6 +25,8 @@ Docker: WireGuard is part of the kernel, and the task installs
 | `WIREGUARD_PEERS` | empty | Peers added by hand, as `address=public-key` entries separated by spaces, such as `10.86.0.2=<the output of wg pubkey on the laptop>`. |
 | `WIREGUARD_PEERS_URL` | empty | An app in the LAN that manages the peers, such as `https://192.168.1.30:8443/api/peers`. The Pi fetches its list every minute (see below). |
 | `WIREGUARD_PEERS_TOKEN` | empty: generated | Token the Pi sends to that app. Generated on the first run with `WIREGUARD_PEERS_URL`, printed and kept in `/var/lib/rpi-setup/secrets/wireguard.env`. |
+| `WIREGUARD_RELAY` | empty | A [relay](relay.md) to dial when the router cannot take incoming connections: its name or IPv4 address with an optional `:port` (its `RELAY_TUNNEL_PORT`, default `51821`). Set `WIREGUARD_ENDPOINT` to the relay then. |
+| `WIREGUARD_RELAY_KEY` | empty | The relay's public key, which the relay task prints. Empty with `WIREGUARD_RELAY` set: the task prints the Pi's key for the relay and stops. |
 | `WIREGUARD_PEERS_FINGERPRINT` | empty: the first one seen | SHA-256 fingerprint of that app's certificate, with or without colons. Empty: the certificate the app shows on the first run is pinned and its fingerprint printed, to compare. A new value pins the app's new certificate. |
 
 ## What it installs and changes
@@ -35,6 +37,9 @@ Docker: WireGuard is part of the kernel, and the task installs
   peers; `rpi-wg.peers`, the app's last list; `rpi-wg-peers.pem`, the app's
   pinned certificate (which is public).
 - The interface `rpi-wg`, started at boot by `wg-quick@rpi-wg.service`.
+- With `WIREGUARD_RELAY`: `rpi-wg-relay.key` and `rpi-wg-relay.conf`, and
+  the interface `rpi-wg-relay` (`10.87.0.2/30`, started by
+  `wg-quick@rpi-wg-relay.service`), the tunnel to the relay.
 - `/usr/local/sbin/rpi-setup-wireguard-sync`, which writes the configuration
   and hands new peers to the running interface (`wg syncconf`, so connected
   phones stay connected), and with `WIREGUARD_PEERS_URL` the timer
@@ -110,6 +115,15 @@ does not answer or answers wrongly, the Pi keeps the last list it got, so
 the devices stay connected. Peers from `WIREGUARD_PEERS` win over the app's
 with the same key or address. A device removed in the app is shut out within
 a minute.
+
+## Behind a closed router
+
+Some connections have no public IPv4 address of their own (DS-Lite,
+carrier-grade NAT), or the network blocks incoming ports; then no port can
+be forwarded to the Pi. Set up the [relay](relay.md) task on a machine with
+a public address instead, and point `WIREGUARD_RELAY` and
+`WIREGUARD_ENDPOINT` at it. The Pi keeps a tunnel open to the relay, which
+passes the devices' packets on; their tunnels still end on the Pi.
 
 ## Pitfalls
 

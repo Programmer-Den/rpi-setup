@@ -72,6 +72,7 @@ how to reach it and what to watch out for.
 | [`apps`](docs/tasks/apps.md) | Your own web apps from container images, such as a game your CI builds or one built on the Pi from git, each on its own port with a card on the start page (needs `docker`, 64-bit OS) | `APPS_LIST`, `APPS_DATA`, `APPS_BUILD`, `APPS_BUILD_TOKEN` |
 | [`gateway`](docs/tasks/gateway.md) | HTTPS gateway from the internet to one of your apps in the LAN: `https://<your domain>` on port 443 with a Let's Encrypt certificate, forwarded encrypted to the app (needs `docker`) | `GATEWAY_DOMAIN`, `GATEWAY_UPSTREAM` |
 | [`wireguard`](docs/tasks/wireguard.md) | WireGuard VPN: phones and laptops reach the Pi and its pages through an encrypted tunnel, with one UDP port forwarded on the router; peers by hand or fetched every minute from an app in the LAN that manages them | `WIREGUARD_ENDPOINT`, `WIREGUARD_PEERS` or `WIREGUARD_PEERS_URL` |
+| [`relay`](docs/tasks/relay.md) | Relay on a machine with a public address (a rented server, a Pi elsewhere) for a Pi whose router cannot take incoming connections: passes the WireGuard VPN, and TCP ports such as 443 if you like, through a tunnel the Pi keeps open | `RELAY_PEER_KEY`, `RELAY_TCP_PORTS` |
 | [`runner`](docs/tasks/runner.md) | GitHub runner for a manual *Deploy to Pi* button in your private settings repository ([template](templates/private-repo/README.md)) | `RUNNER_REPO`, `RUNNER_TOKEN` (once) |
 | [`firewall`](docs/tasks/firewall.md) | nftables firewall: SSH and the installed services' ports open, the rest dropped (run it last, re-run after adding a task) | `FIREWALL_ALLOW_FROM`, `FIREWALL_EXTRA_PORTS` |
 
@@ -85,7 +86,7 @@ How a run works:
 
 - `base` runs first and `firewall` last when you pick them; the others run
   in the order given. In the menu, `all` picks every task except `apps`,
-  `runner`, `gateway` and `wireguard` (they need settings) and `network` (it changes the Pi's
+  `runner`, `gateway`, `wireguard` and `relay` (they need settings) and `network` (it changes the Pi's
   address); pick those by number.
   `netalertx`, `teamspeak`, `denwatcher`, `apps` and `gateway` need Docker; they run the `docker` task
   themselves when Docker is not installed.

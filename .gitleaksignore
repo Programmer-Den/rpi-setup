@@ -1,3 +1,5 @@
 # Findings gitleaks may skip: the fake private key an old ci/test-no-secrets.sh
 # committed as a test case.
 588d0edd3dce15686f9d65bd72edf34fd09f45a2:ci/test-no-secrets.sh:private-key:33
+# The relay test's setting list, which reads like a key; rewritten since.
+0e5c80bd6ba5c8c3718a294e1684d20c8fc8c074:ci/test-task-relay.sh:generic-api-key:26
