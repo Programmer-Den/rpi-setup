@@ -170,7 +170,7 @@ bad_link "links: at most 20" "$(printf 'A | a.local;%.0s' {1..21})" 'at most 20'
 TASKS=("base|OS update, EEPROM firmware" "web|nginx with a start page" "docker|Docker Engine")
 RPI_SETUP_DONE_FILE="$TMP/tasks.done"
 printf '%s\n' docker base 'bad name' gone >"$RPI_SETUP_DONE_FILE"
-WEB_LINKS="NAS | 192.168.60.20:5050 | Files and photos; Printer|https://dead.local/ink?x=1 ;  ; Robin's Pi | [fd00::30]:8080/start/ | "
+WEB_LINKS="NAS | 192.168.0.20:5050 | Files and photos; Printer|https://dead.local/ink?x=1 ;  ; Robin's Pi | [fd00::30]:8080/start/ | "
 web_links_script "$TMP/html/services.json" >"$TMP/web-links"
 unset WEB_LINKS
 assert_ok "script: valid bash" bash -n "$TMP/web-links"
@@ -214,7 +214,7 @@ case "$1" in
       den-watcher) printf '8080/tcp -> 0.0.0.0:8081\n8080/tcp -> [::]:8081\n' ;;
       myapp) printf '5000/tcp -> 0.0.0.0:5000\n6000/tcp -> 0.0.0.0:6000\n' ;;
       localonly) printf '80/tcp -> 127.0.0.1:9999\n' ;;
-      lanonly) printf '80/tcp -> 192.168.60.9:7070\n' ;;
+      lanonly) printf '80/tcp -> 192.168.0.9:7070\n' ;;
       teamspeak) printf '30033/tcp -> 0.0.0.0:30033\n' ;;
     esac ;;
 esac
@@ -233,9 +233,9 @@ EOF
 printf '#!/usr/bin/env bash\nexit 3\n' >"$bin/systemctl"
 cat >"$bin/hostname" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == -I ]]; then echo "192.168.60.10 172.17.0.1"; else echo rasPi; fi
+if [[ "${1:-}" == -I ]]; then echo "192.168.0.10 172.17.0.1"; else echo rasPi; fi
 EOF
-printf '#!/usr/bin/env bash\necho "1.1.1.1 via 192.168.60.1 dev eth0 src 192.168.60.9 uid 0"\n' >"$bin/ip"
+printf '#!/usr/bin/env bash\necho "1.1.1.1 via 192.168.0.1 dev eth0 src 192.168.0.9 uid 0"\n' >"$bin/ip"
 chmod +x "$bin"/*
 
 run_links() { PATH="$bin:$PATH" RPI_SETUP_CONTAINER_ROOT="$opt" bash "$TMP/web-links"; }
@@ -250,7 +250,7 @@ print(d["host"], d["ip"])
 for s in d["services"]:
     print("%s|%s|%s|%s|%s" % (s["name"], s["description"], s["port"], s["path"], s["up"]))
 ' "$TMP/html/services.json" 2>&1)" || summary="not JSON: $summary"
-  expected='rasPi 192.168.60.9
+  expected='rasPi 192.168.0.9
 Pi-hole|Blocks ads and trackers for every device on the network|80|/admin/|True
 Den-Watcher|CPU, memory, temperature and disks of this Pi, with their history|8081|/|False
 a"b\c||9100|/|True
@@ -269,7 +269,7 @@ for l in json.load(open(sys.argv[1]))["links"]:
     print("%s|%s|%s|%s" % (l["name"], l["url"], l["description"], l["up"]))
 ' "$TMP/html/services.json" 2>&1)" || links="not JSON: $links"
   assert_eq "links: WEB_LINKS in order, host:port as http, with a dot from one request each" \
-'NAS|http://192.168.60.20:5050|Files and photos|True
+'NAS|http://192.168.0.20:5050|Files and photos|True
 Printer|https://dead.local/ink?x=1||False
 Robin'"'"'s Pi|http://[fd00::30]:8080/start/||True' "$links"
 else
@@ -282,7 +282,7 @@ assert_lacks "list: TeamSpeak is not a web page" '30033' "$json"
 assert_lacks "list: a port that does not answer HTTP is left out" '5000' "$json"
 assert_lacks "list: nginx itself is not listed" '"web"' "$json"
 assert_lacks "list: a label cannot set a javascript: link" 'javascript' "$json"
-assert_contains "list: a port published on the LAN address only is probed there" "http://192.168.60.9:7070/" "$(cat "$bin/curl.log")"
+assert_contains "list: a port published on the LAN address only is probed there" "http://192.168.0.9:7070/" "$(cat "$bin/curl.log")"
 assert_eq "list: Docker is asked once whether it runs" 1 "$(grep -c '^info$' "$bin/docker.log")"
 assert_eq "list: one inspect for the labels of every running container" 1 "$(grep -c 'rpi-setup.link' "$bin/docker.log")"
 
@@ -325,7 +325,7 @@ printf '#!/usr/bin/env bash\nexit 2\n' >"$bin/ip"
 rm -f "$opt/pihole/docker-compose.yml"
 web_links_script "$TMP/html/services.json" >"$TMP/web-links"
 assert_ok "script: runs without Docker" run_links
-assert_eq "list: empty without Docker or Pi-hole; the address from hostname -I without a route" $'{"host":"rasPi","ip":"192.168.60.10","services":[\n\n],"links":[\n\n]}' "$(cat "$TMP/html/services.json")"
+assert_eq "list: empty without Docker or Pi-hole; the address from hostname -I without a route" $'{"host":"rasPi","ip":"192.168.0.10","services":[\n\n],"links":[\n\n]}' "$(cat "$TMP/html/services.json")"
 assert_eq "containers: empty without Docker" $'{"containers":[\n\n]}' "$(cat "$TMP/html/containers.json")"
 
 # --- the update check script -----------------------------------------------------
