@@ -85,7 +85,7 @@ if [[ "$arch" == amd64 || "$arch" == arm64 ]]; then
     stub_container_helpers
     container_up() { :; }; container_wait_stable() { :; }
     assign_uid() { echo 12345; }; chown() { :; }; sleep() { :; }
-    load_secret() { echo pw-from-store; }; pi_ip() { echo 192.168.60.9; }
+    load_secret() { echo pw-from-store; }; pi_ip() { echo 192.168.0.9; }
     docker() { echo "docker $*" >>"$TMP/docker.log"; echo 'Connected; 1 online'; }
     run_teamspeak 2>&1 )"
   compose="$(cat "$TMP/opt/teamspeak/docker-compose.yml" 2>/dev/null)"
@@ -95,7 +95,7 @@ if [[ "$arch" == amd64 || "$arch" == arm64 ]]; then
   assert_contains "run: the logger runs next to it" "container_name: teamspeak-usage" "$compose"
   assert_contains "run: the logger's login is looked for in this run's log only" \
     "docker logs --since $(date -u +%Y-%m-%dT)" "$(cat "$TMP/docker.log")"
-  assert_contains "run: the server is up" "TeamSpeak 6 server ready at 192.168.60.9:9987" "$out"
+  assert_contains "run: the server is up" "TeamSpeak 6 server ready at 192.168.0.9:9987" "$out"
   assert_lacks "run: no password in the compose file" "pw-from-store" "$compose"
   assert_contains "run: the server reads secrets.env" $'    env_file: ./secrets.env\n    ports:' "$server"
   assert_eq "run: secrets.env holds the password for both, root only" \
