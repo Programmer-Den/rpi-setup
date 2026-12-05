@@ -26,6 +26,9 @@ shown and it is taken down again.
 | `DENWATCHER_STATUS_PORT` | empty: no status page | Port of Den-Watcher's status page for outside the local network (TCP), such as `9443`; see [Status from anywhere](#status-from-anywhere). The task stops if it is `DENWATCHER_PORT` or another program already uses it. |
 | `DENWATCHER_WIFI_RADIO` | `yes` | With the `wifi` add-on, switch the Wi-Fi radio on where Raspberry Pi OS keeps it off only because no Wi-Fi country is set, so a Pi on cable hears the networks nearby too (see [Add-ons](#add-ons)). A radio switched off while a country is set stays off. `no` leaves the radio as it is. |
 | `DENWATCHER_WIFI_COUNTRY` | `DE` | The Wi-Fi country code (regulatory domain) set for that, only when none is set yet; a country already set is never changed. A code from `/usr/share/zoneinfo/iso3166.tab`, as `raspi-config` offers them. Norway's is `NO` in upper case: lower-case `no` was the way to leave the radio as it is before `DENWATCHER_WIFI_RADIO`, and stops the task now. |
+| `DENWATCHER_AWAY_PORT` | empty: no away port | Port of Den-Watcher's away port (TCP), such as `9444`, which phones and laptops send their usage to over the internet while away; see [Phones and laptops away from home](#phones-and-laptops-away-from-home). The task stops if it is `DENWATCHER_PORT`, `DENWATCHER_STATUS_PORT` or another program already uses it. |
+| `DENWATCHER_AWAY_PUBLIC_HOST` | empty | The name or public IPv4 address the phones and laptops reach the Pi at from the internet, such as a dynamic DNS name from the router (`home.example.org`), without `http://` or a port. Needed with `DENWATCHER_AWAY_PORT`; an address of the local network is refused. |
+| `DENWATCHER_AWAY_PUBLIC_PORT` | empty: `DENWATCHER_AWAY_PORT` | The outside port the router forwards to `DENWATCHER_AWAY_PORT`, when it is another one. |
 | `DENWATCHER_ROUTER_PASSWORD` | empty: the one kept from an earlier run | Passwords of the routers that log in, and an SNMP community other than `public`, as `name=password`, comma-separated for several; a password cannot hold a comma. Kept in `/var/lib/rpi-setup/secrets/denwatcher.env`, so it needs to be given only once (see below). |
 
 ## What it installs and changes
@@ -118,8 +121,8 @@ answers only requests from private addresses (LAN, loopback, link-local).
 With `DENWATCHER_STATUS_PORT`, such as `9443`, Den-Watcher also serves its
 status page on that port: a minimal page that tells only whether each device
 is online, offline or switched off and how many alerts it has, with no values,
-addresses or version. It is the only part of Den-Watcher meant to be reached
-from the internet, so it answers only HTTPS, with a certificate Den-Watcher
+addresses or version. It is meant to be reached from the internet, so it
+answers only HTTPS, with a certificate Den-Watcher
 makes itself, and shows nothing but a sign-in form until its password is
 given. The task publishes it as Den-Watcher's `STATUS_ADDR` (`:9443` inside
 the container) and `STATUS_PUBLIC_PORT`. Docker publishes the port itself,
@@ -145,6 +148,46 @@ How the page limits guessing and keeps visitors signed in is in Den-Watcher's
 Emptying the setting and running the task again takes the page down; close
 the port on the router too.
 
+## Phones and laptops away from home
+
+A phone sends its usage to the Pi while it is on the home network and keeps
+it while it is away. With `DENWATCHER_AWAY_PORT`, such as `9444`, and
+`DENWATCHER_AWAY_PUBLIC_HOST`, it also sends while it is away: over the
+internet, once an hour, to Den-Watcher's away port. Data-only PCs and laptops
+that the page lists as *PC or laptop* do the same. The away port answers only
+HTTPS, with a certificate Den-Watcher makes itself and the phones pin, and
+takes nothing but the phones' and laptops' usage, each with its own key; the
+page and the rest of the API stay on the local network. The task publishes it
+as Den-Watcher's `AWAY_ADDR` (`:9444` inside the container), with
+`AWAY_PUBLIC_HOST` and `AWAY_PUBLIC_PORT`. Docker publishes the port itself,
+over IPv4 only, and the `firewall` task leaves it open to anyone, since it is
+meant for outside.
+
+The certificate's key and the phones' keys are kept in the history database,
+in the `denwatcher_data` volume, so updates and restarts keep them. If that
+volume is lost, every phone has to be added again (see Den-Watcher's setup
+guide below).
+
+Then, once:
+
+1. Give the router a name that follows its public IPv4 address, such as its
+   own dynamic DNS service (on a FRITZ!Box *Internet > MyFRITZ! Account*, on
+   an ASUS router *WAN > DDNS*), and use that name as
+   `DENWATCHER_AWAY_PUBLIC_HOST`. A fixed public IPv4 address works too.
+2. Forward the port on the router to the Pi, such as TCP 9444 to
+   `192.168.1.20:9444`. If the router forwards another outside port to it,
+   set `DENWATCHER_AWAY_PUBLIC_PORT` to that outside port.
+3. Let each phone send to the Pi at home once: the Pi then tells it the away
+   port, and its app says the usage goes to the hub over the internet once an
+   hour. Nothing has to be scanned again.
+
+The away port needs a Den-Watcher image from after 4.0.40i (`:main`, or the
+next release). How it limits connections and what happens when a key is lost
+is in Den-Watcher's
+[setup guide](https://github.com/Programmer-Den/den-watcher/blob/main/docs/setup.md#9-send-from-phones-and-laptops-away-from-home).
+Emptying `DENWATCHER_AWAY_PORT` and running the task again takes the port
+down; close it on the router too.
+
 ## Good to know
 
 - The Pi pulls the image without logging in, so the package on ghcr.io must
@@ -156,11 +199,11 @@ the port on the router too.
   container, so the address is the same with or without Docker and stays
   clear of nginx (80 or 8080). An install from before used 8080 or 8090; the
   next run of the task moves it to 9393 unless `DENWATCHER_PORT` is set.
-- Docker publishes the website's port and the status port itself, before
+- Docker publishes the website's port, the status port and the away port itself, before
   the `firewall` task's `input` rules see them. The website has no login, so
   the `firewall` task limits its port to `FIREWALL_ALLOW_FROM` in its
-  `forward` chain; the status page stays open to anyone (it has its own
-  password). See [Ports of Docker containers](firewall.md#ports-of-docker-containers).
+  `forward` chain; the status page and the away port stay open to anyone
+  (they have their own password or keys). See [Ports of Docker containers](firewall.md#ports-of-docker-containers).
 - A router's password does not belong in the settings file, which may be in
   git: set it once on the Pi with
   `sudo DENWATCHER_ROUTER_PASSWORD='Box=secret' bash setup.sh denwatcher`.

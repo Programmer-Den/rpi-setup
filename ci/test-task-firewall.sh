@@ -183,6 +183,10 @@ else
     "$(RPI_SETUP_CONTAINER_ROOT="$ctr" firewall_service_ports)"
   assert_contains "containers: Den-Watcher status page open to anyone" "9443/tcp open denwatcher-status docker" \
     "$(DENWATCHER_STATUS_PORT=9443 RPI_SETUP_CONTAINER_ROOT="$ctr" firewall_service_ports)"
+  assert_lacks "containers: no Den-Watcher away port by default" "denwatcher-away" \
+    "$(RPI_SETUP_CONTAINER_ROOT="$ctr" firewall_service_ports)"
+  assert_contains "containers: Den-Watcher away port open to anyone" "9444/tcp open denwatcher-away docker" \
+    "$(DENWATCHER_AWAY_PORT=9444 RPI_SETUP_CONTAINER_ROOT="$ctr" firewall_service_ports)"
   assert_lacks "containers: no gateway without its task" "gateway" \
     "$(RPI_SETUP_CONTAINER_ROOT="$ctr" firewall_service_ports)"
   install -d "$ctr/gateway"; touch "$ctr/gateway/docker-compose.yml"

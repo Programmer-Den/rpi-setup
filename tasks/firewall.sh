@@ -392,6 +392,11 @@ firewall_service_ports() {
       require_port DENWATCHER_STATUS_PORT
       printf '%s/tcp open denwatcher-status docker\n' "$DENWATCHER_STATUS_PORT"
     fi
+    # So is the away port, which phones and laptops send to from away.
+    if [[ -n "${DENWATCHER_AWAY_PORT:-}" ]]; then
+      require_port DENWATCHER_AWAY_PORT
+      printf '%s/tcp open denwatcher-away docker\n' "$DENWATCHER_AWAY_PORT"
+    fi
   fi
   # The gateway is on the host's network and meant for the internet.
   if [[ -f "$(container_dir gateway)/docker-compose.yml" ]]; then

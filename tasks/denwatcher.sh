@@ -18,7 +18,7 @@ denwatcher_country_unset=/run/wifi-country-unset
 # The country codes raspi-config offers (from tzdata).
 denwatcher_iso3166=/usr/share/zoneinfo/iso3166.tab
 
-# denwatcher_compose IMAGE PORT [ROUTERS] [DOCKER_DIR] [ADDONS] [RETENTION_DAYS] [STATUS_PORT]
+# denwatcher_compose IMAGE PORT [ROUTERS] [DOCKER_DIR] [ADDONS] [RETENTION_DAYS] [STATUS_PORT] [AWAY_PORT AWAY_HOST [AWAY_PUBLIC_PORT]]
 # - the compose file:
 # the host's /proc and /sys read-only (gopsutil reads them through
 # HOST_PROC/HOST_SYS), the website on PORT (the container listens on 9393),
@@ -32,6 +32,11 @@ denwatcher_iso3166=/usr/share/zoneinfo/iso3166.tab
 # host's time zone is mounted so the page shows local times. With STATUS_PORT
 # also Den-Watcher's status page for outside the local network, published on
 # that port (the container serves it on 9443, over HTTPS and behind a password).
+# With AWAY_PORT also Den-Watcher's away port, published on that port (the
+# container serves it on 9444, over HTTPS), which the phones and laptops send
+# their usage to from the internet at AWAY_HOST and AWAY_PUBLIC_PORT (default
+# AWAY_PORT), the port the router forwards. Its certificate key is kept in the
+# history database, so it stays the same over updates.
 denwatcher_compose() {
   local addon with_addons=""
   [[ -z "${4:-}${5:-}" ]] || with_addons=1
@@ -49,6 +54,7 @@ services:
       - "0.0.0.0:$2:9393"
 EOF2
   [[ -z "${7:-}" ]] || echo "      - \"0.0.0.0:$7:9443\""
+  [[ -z "${8:-}" ]] || echo "      - \"0.0.0.0:$8:9444\""
   cat <<EOF2
     environment:
       PUBLIC_PORT: "$2"
@@ -59,6 +65,7 @@ EOF2
 EOF2
   [[ -z "${6:-}" ]] || echo "      RETENTION_DAYS: \"$6\""
   [[ -z "${7:-}" ]] || printf '      STATUS_ADDR: ":9443"\n      STATUS_PUBLIC_PORT: "%s"\n' "$7"
+  [[ -z "${8:-}" ]] || printf '      AWAY_ADDR: ":9444"\n      AWAY_PUBLIC_HOST: "%s"\n      AWAY_PUBLIC_PORT: "%s"\n' "${9:-}" "${10:-$8}"
   [[ -z "$with_addons" ]] || echo "      ADDONS_DIR: /addons"
   cat <<EOF2
     volumes:
@@ -235,6 +242,31 @@ denwatcher_move_old() {
   fi
 }
 
+# denwatcher_public_host HOST - true if HOST can be the away port's public
+# name: a DNS name, or an IPv4 address outside the private, loopback and
+# link-local ranges (Den-Watcher checks it again; this keeps the compose
+# file safe and stops a wrong one before the container is replaced).
+denwatcher_public_host() {
+  local host="$1" label
+  [[ -n "$host" && ${#host} -le 253 && "$host" =~ ^[A-Za-z0-9.-]+$ ]] || return 1
+  if [[ "$host" =~ ^[0-9.]+$ ]]; then
+    [[ "$host" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    local a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}" n
+    for n in "${BASH_REMATCH[@]:1}"; do (( 10#$n <= 255 )) || return 1; done
+    a=$((10#$a)) b=$((10#$b))
+    (( a != 0 && a != 10 && a != 127 && a < 224 )) || return 1
+    (( !(a == 172 && b >= 16 && b <= 31) && !(a == 192 && b == 168) && !(a == 169 && b == 254) && !(a == 100 && b >= 64 && b <= 127) )) || return 1
+    return 0
+  fi
+  [[ "${host,,}" != localhost ]] || return 1
+  local -a labels
+  IFS=. read -ra labels <<<"$host"
+  [[ "$host" != .* && "$host" != *. && "$host" != *..* ]] || return 1
+  for label in "${labels[@]}"; do
+    [[ ${#label} -le 63 && "$label" != -* && "$label" != *- ]] || return 1
+  done
+}
+
 # denwatcher_system_dbus - true if the host runs a system D-Bus (the
 # bluetooth and wifi add-ons ask BlueZ and NetworkManager through it).
 denwatcher_system_dbus() { [[ -S /run/dbus/system_bus_socket ]]; }
@@ -333,12 +365,23 @@ denwatcher_wifi_radio() {
 run_denwatcher() {
   : "${DENWATCHER_PORT:=9393}" "${DENWATCHER_IMAGE:=ghcr.io/programmer-den/den-watcher:main}" "${DENWATCHER_ROUTER_PASSWORD:=}" "${DENWATCHER_CONTAINERS:=yes}" \
     "${DENWATCHER_ADDONS:=all}" "${DENWATCHER_RETENTION_DAYS:=}" "${DENWATCHER_STATUS_PORT:=}" \
-    "${DENWATCHER_WIFI_RADIO:=yes}" "${DENWATCHER_WIFI_COUNTRY:=DE}"
+    "${DENWATCHER_WIFI_RADIO:=yes}" "${DENWATCHER_WIFI_COUNTRY:=DE}" \
+    "${DENWATCHER_AWAY_PORT:=}" "${DENWATCHER_AWAY_PUBLIC_HOST:=}" "${DENWATCHER_AWAY_PUBLIC_PORT:=}"
   require_port DENWATCHER_PORT
   if [[ -n "$DENWATCHER_STATUS_PORT" ]]; then
     require_port DENWATCHER_STATUS_PORT
     [[ "$DENWATCHER_STATUS_PORT" != "$DENWATCHER_PORT" ]] ||
       die "DENWATCHER_STATUS_PORT must differ from DENWATCHER_PORT (both are $DENWATCHER_PORT)"
+  fi
+  if [[ -n "$DENWATCHER_AWAY_PORT" ]]; then
+    require_port DENWATCHER_AWAY_PORT
+    [[ "$DENWATCHER_AWAY_PORT" != "$DENWATCHER_PORT" && "$DENWATCHER_AWAY_PORT" != "$DENWATCHER_STATUS_PORT" ]] ||
+      die "DENWATCHER_AWAY_PORT must differ from DENWATCHER_PORT and DENWATCHER_STATUS_PORT (it is $DENWATCHER_AWAY_PORT)"
+    [[ -z "$DENWATCHER_AWAY_PUBLIC_PORT" ]] || require_port DENWATCHER_AWAY_PUBLIC_PORT
+    denwatcher_public_host "$DENWATCHER_AWAY_PUBLIC_HOST" ||
+      die "DENWATCHER_AWAY_PUBLIC_HOST must be the name or public IPv4 address the phones reach the Pi at from the internet, such as a dynamic DNS name like home.example.org, without http:// or a port (got '$DENWATCHER_AWAY_PUBLIC_HOST')"
+  elif [[ -n "$DENWATCHER_AWAY_PUBLIC_HOST$DENWATCHER_AWAY_PUBLIC_PORT" ]]; then
+    die "DENWATCHER_AWAY_PUBLIC_HOST and DENWATCHER_AWAY_PUBLIC_PORT need DENWATCHER_AWAY_PORT, the port of the away port on the Pi, such as 9444"
   fi
   require_image_ref DENWATCHER_IMAGE
   # Images under Den-Watcher's old name run the containers add-on under its old
@@ -409,7 +452,7 @@ run_denwatcher() {
   # The ports may already be ours (Docker's proxy for the den-watcher
   # container); another container's proxy or anything else holds them.
   local owner holder setting
-  for setting in DENWATCHER_PORT DENWATCHER_STATUS_PORT; do
+  for setting in DENWATCHER_PORT DENWATCHER_STATUS_PORT DENWATCHER_AWAY_PORT; do
     [[ -n "${!setting}" ]] || continue
     owner="$(port_owner "${!setting}")" || owner=""
     if [[ "$owner" == docker-proxy ]]; then
@@ -454,7 +497,8 @@ run_denwatcher() {
   local dir name=den-watcher changed=0
   dir="$(container_dir denwatcher)"
   install -m 0755 -d "$dir" "$dir/router-secrets"
-  if denwatcher_compose "$DENWATCHER_IMAGE" "$DENWATCHER_PORT" "${DENWATCHER_ROUTERS:-}" "$docker_dir" "$addons" "$DENWATCHER_RETENTION_DAYS" "$DENWATCHER_STATUS_PORT" | write_if_changed "$dir/docker-compose.yml" 0644; then
+  if denwatcher_compose "$DENWATCHER_IMAGE" "$DENWATCHER_PORT" "${DENWATCHER_ROUTERS:-}" "$docker_dir" "$addons" "$DENWATCHER_RETENTION_DAYS" "$DENWATCHER_STATUS_PORT" \
+    "$DENWATCHER_AWAY_PORT" "$DENWATCHER_AWAY_PUBLIC_HOST" "$DENWATCHER_AWAY_PUBLIC_PORT" | write_if_changed "$dir/docker-compose.yml" 0644; then
     changed=1
   fi
 
@@ -508,5 +552,8 @@ run_denwatcher() {
   fi
   if [[ -n "$DENWATCHER_STATUS_PORT" ]]; then
     info "Status page for outside the local network: https://<public address>:$DENWATCHER_STATUS_PORT once the router forwards TCP $DENWATCHER_STATUS_PORT to this Pi; set its password in Den-Watcher under Devices > Remote status page"
+  fi
+  if [[ -n "$DENWATCHER_AWAY_PORT" ]]; then
+    info "Away port for phones and laptops away from home: forward TCP ${DENWATCHER_AWAY_PUBLIC_PORT:-$DENWATCHER_AWAY_PORT} on the router to this Pi's port $DENWATCHER_AWAY_PORT, with $DENWATCHER_AWAY_PUBLIC_HOST pointing at the router's public IPv4 address; each phone learns it at its next send at home"
   fi
 }
