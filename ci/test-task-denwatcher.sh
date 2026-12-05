@@ -56,6 +56,19 @@ status="$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 '' ''
 assert_contains "status page: published on its port" $'      - "0.0.0.0:8090:9393"\n      - "0.0.0.0:9444:9443"\n    environment:' "$status"
 assert_contains "status page: served inside the container" 'STATUS_ADDR: ":9443"' "$status"
 assert_contains "status page: port the Devices dialog names" 'STATUS_PUBLIC_PORT: "9444"' "$status"
+assert_lacks "compose: no away port by default" "AWAY_" "$out"
+away="$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 '' '' '' '' 9443 9444 home.example.org)"
+assert_contains "away port: published on its port" $'      - "0.0.0.0:9443:9443"\n      - "0.0.0.0:9444:9444"\n    environment:' "$away"
+assert_contains "away port: served inside the container" 'AWAY_ADDR: ":9444"' "$away"
+assert_contains "away port: public name for the phones" 'AWAY_PUBLIC_HOST: "home.example.org"' "$away"
+assert_contains "away port: public port defaults to its port" 'AWAY_PUBLIC_PORT: "9444"' "$away"
+assert_contains "away port: router's outside port" 'AWAY_PUBLIC_PORT: "443"' \
+  "$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 '' '' '' '' '' 9444 home.example.org 443)"
+assert_ok "public host: dynamic DNS name" denwatcher_public_host home.example.org
+assert_ok "public host: public IPv4 address" denwatcher_public_host 203.0.113.7
+for host in '' 192.168.60.9 10.0.0.1 172.20.1.1 127.0.0.1 100.64.0.1 192.168.1 localhost 'a..b' '-a.org' 'http://a.org' 'a.org:9444' 'a"b' 300.1.1.1; do
+  assert_fails "public host: refuses '$host'" denwatcher_public_host "$host"
+done
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   printf '%s\n' "$out" >"$TMP/docker-compose.yml"
   assert_ok "compose: docker compose accepts it" docker compose -f "$TMP/docker-compose.yml" config -q
@@ -65,6 +78,8 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   assert_ok "containers: docker compose accepts it" docker compose -f "$TMP/docker-compose.yml" config -q
   printf '%s\n' "$status" >"$TMP/docker-compose.yml"
   assert_ok "status page: docker compose accepts it" docker compose -f "$TMP/docker-compose.yml" config -q
+  printf '%s\n' "$away" >"$TMP/docker-compose.yml"
+  assert_ok "away port: docker compose accepts it" docker compose -f "$TMP/docker-compose.yml" config -q
 else
   skip "compose: docker compose not installed"
 fi
@@ -106,6 +121,18 @@ assert_contains "no history stops the task" "DENWATCHER_RETENTION_DAYS must be" 
 assert_contains "bad status port stops the task" "DENWATCHER_STATUS_PORT" "$(cat "$TMP/err")"
 ( DENWATCHER_STATUS_PORT=9393; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
 assert_contains "status page on the website's port stops the task" "DENWATCHER_STATUS_PORT must differ from DENWATCHER_PORT" "$(cat "$TMP/err")"
+( DENWATCHER_AWAY_PORT=70000 DENWATCHER_AWAY_PUBLIC_HOST=home.example.org; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
+assert_contains "bad away port stops the task" "DENWATCHER_AWAY_PORT" "$(cat "$TMP/err")"
+( DENWATCHER_STATUS_PORT=9443 DENWATCHER_AWAY_PORT=9443 DENWATCHER_AWAY_PUBLIC_HOST=home.example.org; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
+assert_contains "away port on the status port stops the task" "DENWATCHER_AWAY_PORT must differ" "$(cat "$TMP/err")"
+( DENWATCHER_AWAY_PORT=9444; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
+assert_contains "away port without a public name stops the task" "DENWATCHER_AWAY_PUBLIC_HOST must be" "$(cat "$TMP/err")"
+( DENWATCHER_AWAY_PORT=9444 DENWATCHER_AWAY_PUBLIC_HOST=192.168.60.9; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
+assert_contains "away port with a LAN address stops the task" "DENWATCHER_AWAY_PUBLIC_HOST must be" "$(cat "$TMP/err")"
+( DENWATCHER_AWAY_PORT=9444 DENWATCHER_AWAY_PUBLIC_HOST=home.example.org DENWATCHER_AWAY_PUBLIC_PORT=0; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
+assert_contains "bad public away port stops the task" "DENWATCHER_AWAY_PUBLIC_PORT" "$(cat "$TMP/err")"
+( DENWATCHER_AWAY_PUBLIC_HOST=home.example.org; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
+assert_contains "public name without the away port stops the task" "need DENWATCHER_AWAY_PORT" "$(cat "$TMP/err")"
 ( DENWATCHER_CONTAINERS=maybe; run_denwatcher ) >/dev/null 2>"$TMP/err" || true
 assert_contains "bad containers setting stops the task" "DENWATCHER_CONTAINERS must be yes or no" "$(cat "$TMP/err")"
 ( DENWATCHER_WIFI_COUNTRY=DEU; run_denwatcher ) >/dev/null 2>"$TMP/err" || true

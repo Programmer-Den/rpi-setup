@@ -40,6 +40,7 @@ only when Tailscale is installed (by hand).
 | TeamSpeak web query (`TEAMSPEAK_QUERY_HTTP=yes`) | `TEAMSPEAK_QUERY_PORT` | `FIREWALL_ALLOW_FROM` (published by Docker) |
 | Den-Watcher | `DENWATCHER_PORT` | `FIREWALL_ALLOW_FROM` (published by Docker) |
 | Den-Watcher status page | `DENWATCHER_STATUS_PORT` | anyone (published by Docker; it is meant for outside) |
+| Den-Watcher away port | `DENWATCHER_AWAY_PORT` | anyone (published by Docker; it is meant for outside) |
 | apps | each app's port | `FIREWALL_ALLOW_FROM` (published by Docker) |
 | HTTPS gateway (`gateway`) | 443/tcp | anyone (it is meant for outside) |
 | Tailscale (installed by hand) | 41641/udp | anyone |
@@ -82,7 +83,7 @@ To close such a port instead:
 - **Turn off what uses it.** `TEAMSPEAK_QUERY_HTTP=no` (the default) stops
   publishing the web query port. The voice and file ports are needed by every
   TeamSpeak client. An empty `DENWATCHER_STATUS_PORT` stops publishing the
-  status page; an app left out of `APPS_LIST` is stopped.
+  status page, an empty `DENWATCHER_AWAY_PORT` the away port; an app left out of `APPS_LIST` is stopped.
 - **Keep it inside your network.** A port is only reachable from the
   internet if your router forwards it to the Pi, or the Pi has a public IPv6
   address that the router lets through.
