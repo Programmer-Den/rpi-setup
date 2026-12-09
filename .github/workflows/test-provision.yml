@@ -124,7 +124,7 @@ jobs:
         with:
           name: docker-smoke-logs
           path: ci-logs/
-          retention-days: 7
+          retention-days: 1
 
   # The <TASK>_DOCKER=yes mode on a plain x86 runner, which has Docker and a
   # booted systemd (the nspawn gate has neither Docker nor a real port 53).
@@ -311,7 +311,7 @@ jobs:
         with:
           name: provision-gate-logs-${{ matrix.release }}-${{ matrix.group }}
           path: ci-logs/
-          retention-days: 7
+          retention-days: 1
 
   provision-qemu:
     name: Provision tasks in QEMU VM (manual)
@@ -381,7 +381,7 @@ jobs:
         with:
           name: provision-qemu-logs
           path: ${{ runner.temp }}/ci-logs/
-          retention-days: 7
+          retention-days: 1
 
   # One check that sums up every job above, for branch protection: it fails
   # when any job failed or was cancelled and passes when they passed or were
