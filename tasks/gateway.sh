@@ -165,7 +165,7 @@ gateway_lan() {
 # (no NAT loopback). Everything goes to the app at HOST:PORT over HTTPS,
 # trusting only the pinned certificate, checked for NAME (or HOST). Caddy sets
 # X-Forwarded-For to the client's address (it trusts no incoming one), so the
-# app can see who is calling. No admin API.
+# app can see who is calling. The name gets HSTS. No admin API.
 gateway_caddyfile() {
   local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}"
   printf '# Managed by rpi-setup (tasks/gateway.sh); changes are overwritten.\n{\n'
@@ -179,6 +179,10 @@ gateway_caddyfile() {
   [[ -z "$lan" ]] ||
     printf '\tskip_install_trust\n\tpki {\n\t\tca local {\n\t\t\tintermediate_lifetime 730d\n\t\t}\n\t}\n'
   printf '}\n\n%s:443 {\n\ttls {\n\t\tissuer acme {\n\t\t\tdisable_http_challenge\n\t\t}\n\t}\n' "$domain"
+  # Browsers then use HTTPS for the name for a year, even when typed without
+  # it. Not for an IP address (browsers ignore it there), and not for other
+  # names under the same domain.
+  printf '\theader Strict-Transport-Security "max-age=31536000"\n'
   gateway_proxy "$host" "$port" "$name"
   printf '}\n'
   if [[ -n "$lan" ]]; then

@@ -5,6 +5,9 @@ machine in your network (a VM, a NAS, a second computer). It runs
 [Caddy](https://caddyserver.com) in Docker, which answers HTTPS on port 443
 with a certificate from Let's Encrypt and passes every request on to the app,
 encrypted again, trusting only the app's own (pinned) certificate.
+The name sends HSTS (`Strict-Transport-Security: max-age=31536000`, without
+`includeSubDomains`), so browsers use HTTPS for it for a year, even when it is
+typed without `https://`.
 
 ```bash
 sudo bash setup.sh gateway
