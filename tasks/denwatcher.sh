@@ -31,7 +31,8 @@ denwatcher_iso3166=/usr/share/zoneinfo/iso3166.tab
 # denwatcher_all_addons) those add-ons, see denwatcher_compose_addon. The
 # host's time zone is mounted so the page shows local times. With STATUS_PORT
 # also Den-Watcher's status page for outside the local network, published on
-# that port (the container serves it on 9443, over HTTPS and behind a password).
+# that port (the container serves it on 9443, over HTTPS and behind a password),
+# also behind the gateway task (STATUS_TRUSTED_PROXIES).
 # With AWAY_PORT also Den-Watcher's away port, published on that port (the
 # container serves it on 9444, over HTTPS), which the phones and laptops send
 # their usage to from the internet at AWAY_HOST and AWAY_PUBLIC_PORT (default
@@ -64,7 +65,10 @@ EOF2
       ROUTER_PASSWORDS_FILE: /run/secrets/router-passwords
 EOF2
   [[ -z "${6:-}" ]] || echo "      RETENTION_DAYS: \"$6\""
-  [[ -z "${7:-}" ]] || printf '      STATUS_ADDR: ":9443"\n      STATUS_PUBLIC_PORT: "%s"\n' "$7"
+  # The gateway task's route to the status page reaches it from Docker's
+  # networks (172.16.0.0/12), which only the Pi itself does: the page counts
+  # its limits for the visitor the gateway names in X-Forwarded-For.
+  [[ -z "${7:-}" ]] || printf '      STATUS_ADDR: ":9443"\n      STATUS_PUBLIC_PORT: "%s"\n      STATUS_TRUSTED_PROXIES: "172.16.0.0/12"\n' "$7"
   [[ -z "${8:-}" ]] || printf '      AWAY_ADDR: ":9444"\n      AWAY_PUBLIC_HOST: "%s"\n      AWAY_PUBLIC_PORT: "%s"\n' "${9:-}" "${10:-$8}"
   [[ -z "$with_addons" ]] || echo "      ADDONS_DIR: /addons"
   cat <<EOF2

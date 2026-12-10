@@ -30,7 +30,7 @@ are shown and it is taken down again.
 | `GATEWAY_EMAIL` | empty | Email address Let's Encrypt writes to before a certificate expires (Caddy renews on its own, so this only matters when that fails). No account is made. |
 | `GATEWAY_LAN_ADDRESS` | empty: the Pi's own address | The Pi's IPv4 address in the LAN, where the gateway answers too, with a certificate from Caddy's own CA; `no` turns it off. See "At home" below. |
 | `GATEWAY_PATH` | empty: the whole name | Serve the app only under this path, such as `/app`. See "Under a path" below. |
-| `GATEWAY_ROUTES` | empty: only the app above | More apps under paths of their own, as `PATH=http://HOST:PORT` separated by spaces, such as `/games=http://127.0.0.1:9002`. See "More apps under paths" below. |
+| `GATEWAY_ROUTES` | empty: only the app above | More apps under paths of their own, as `PATH=http://HOST:PORT` (or `PATH=https://127.0.0.1:PORT` for an app on this Pi with its own sign-in) separated by spaces, such as `/games=http://127.0.0.1:9002`. See "More apps under paths" below. |
 | `GATEWAY_ROUTES_USER` | `guest` | User name for the apps of `GATEWAY_ROUTES`. |
 | `GATEWAY_ROUTES_PASSWORD` | empty: the saved one, or a new one | Their password, without spaces. Generated on the first run, printed once and kept in `/var/lib/rpi-setup/secrets/gateway.env`. |
 | `GATEWAY_IMAGE` | `caddy:2` | Docker image of Caddy. |
@@ -123,6 +123,13 @@ LAN address too, next to the app above, which keeps the rest of the name (or
   it). Only its bcrypt hash goes into the `Caddyfile`. Don't put it into a
   settings file kept in git.
 - The gateway does not check that they answer; a missing one gives a 502.
+- An app on the Pi itself that has a sign-in of its own and answers only
+  HTTPS, such as Den-Watcher's status page, goes in as
+  `/status=https://127.0.0.1:9443`: reached over HTTPS without checking its
+  certificate (it is self-signed, and the connection never leaves the Pi, so
+  only `127.0.0.1` is allowed), not behind the sign-in prompt, and told the
+  name the browser asked for in `Host`. Den-Watcher's status page then counts
+  its limits per visitor (see `docs/tasks/denwatcher.md`).
 
 ## At home
 
