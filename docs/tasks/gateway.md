@@ -75,6 +75,10 @@ in your own settings file, not in this repository.
 - Caddy sets `X-Forwarded-For` to the client's address and ignores one the
   client sends, so an app that trusts the Pi as its proxy sees the real
   address (for example for a login limit).
+- The app gets the name the browser asked for in `Host` (such as
+  `app.example.org`), not its own address, so it can check that a request
+  comes from its own page (`Origin`) and build its links with the right
+  name.
 - The task ends by asking the app for `/` through the pinned certificate and
   warns when it does not answer yet.
 

@@ -228,10 +228,12 @@ gateway_routes() {
 }
 
 # gateway_proxy HOST PORT [NAME] [PATH] - the reverse_proxy block of a site.
-# The app learns PATH from X-Forwarded-Prefix; one the client sends is
-# dropped.
+# The app sees the name the browser asked for in Host (Caddy would send the
+# app's own address to an HTTPS app), for its checks of where a request
+# comes from. It learns PATH from X-Forwarded-Prefix; one the client sends
+# is dropped.
 gateway_proxy() {
-  printf '\treverse_proxy https://%s:%s {\n' "$1" "$2"
+  printf '\treverse_proxy https://%s:%s {\n\t\theader_up Host {hostport}\n' "$1" "$2"
   if [[ -n "${4:-}" ]]; then
     printf '\t\theader_up X-Forwarded-Prefix %s\n' "$4"
   else
