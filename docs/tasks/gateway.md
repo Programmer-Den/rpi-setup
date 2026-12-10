@@ -31,6 +31,8 @@ are shown and it is taken down again.
 | `GATEWAY_LAN_ADDRESS` | empty: the Pi's own address | The Pi's IPv4 address in the LAN, where the gateway answers too, with a certificate from Caddy's own CA; `no` turns it off. See "At home" below. |
 | `GATEWAY_PATH` | empty: the whole name | Serve the app only under this path, such as `/app`. See "Under a path" below. |
 | `GATEWAY_ROUTES` | empty: only the app above | More apps under paths of their own, as `PATH=http://HOST:PORT` separated by spaces, such as `/games=http://127.0.0.1:9002`. See "More apps under paths" below. |
+| `GATEWAY_ROUTES_USER` | `guest` | User name for the apps of `GATEWAY_ROUTES`. |
+| `GATEWAY_ROUTES_PASSWORD` | empty: the saved one, or a new one | Their password, without spaces. Generated on the first run, printed once and kept in `/var/lib/rpi-setup/secrets/gateway.env`. |
 | `GATEWAY_IMAGE` | `caddy:2` | Docker image of Caddy. |
 
 ## What it installs and changes
@@ -111,8 +113,15 @@ LAN address too, next to the app above, which keeps the rest of the name (or
   anyone in the LAN may see anyway, never for logins or private data.
 - As under `GATEWAY_PATH`, the app is asked without the path and told it in
   `X-Forwarded-Prefix`, so it must work under a path (relative links).
-- Anyone who knows the address can open these apps; they are not behind a
-  password and do not get the decoy page.
+- They sit behind the browser's own sign-in prompt (HTTP basic
+  authentication over HTTPS) with `GATEWAY_ROUTES_USER` and
+  `GATEWAY_ROUTES_PASSWORD`; one password for all of them, the app behind
+  learns nothing of it. Read the generated one with
+  `sudo grep GATEWAY_ROUTES_PASSWORD= /var/lib/rpi-setup/secrets/gateway.env`,
+  or set your own once on the Pi with
+  `sudo GATEWAY_ROUTES_PASSWORD='...' bash setup.sh gateway` (later runs keep
+  it). Only its bcrypt hash goes into the `Caddyfile`. Don't put it into a
+  settings file kept in git.
 - The gateway does not check that they answer; a missing one gives a 502.
 
 ## At home

@@ -77,6 +77,12 @@ assert_contains "caddyfile: with routes the app takes the rest" $'\thandle {\n\t
 cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20 /app $'/games 127.0.0.1:9002')"
 assert_eq "caddyfile: routes on both sites" 2 "$(grep -c 'handle_path /games/\*' <<<"$cf")"
 assert_contains "caddyfile: routes next to a path and the decoy" 'root * /etc/caddy/decoy' "$cf"
+# shellcheck disable=SC2016 # a bcrypt hash's prefix, not an expansion
+bc='$2a$14$'
+cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20 "" $'/games 127.0.0.1:9002' "guest ${bc}abc")"
+assert_contains "caddyfile: routes behind the sign-in prompt" $'\thandle_path /games/* {\n\t\tbasic_auth {\n\t\t\tguest $2a$14$abc\n\t\t}\n\t\treverse_proxy http://127.0.0.1:9002 {' "$cf"
+assert_eq "caddyfile: the prompt on both sites" 2 "$(grep -c 'basic_auth' <<<"$cf")"
+assert_eq "caddyfile: the main app not behind it" 1 "$(grep -c 'basic_auth' <<<"$(gateway_routes 192.168.1.30 8443 app "" $'/games 127.0.0.1:9002' "guest ${bc}abc")")"
 
 # --- gateway_extra_routes -------------------------------------------------------------
 assert_eq "routes: empty" "" "$(gateway_extra_routes "")"
@@ -229,4 +235,24 @@ else
   skip "certificate pinning (openssl missing)"
 fi
 
-finish_tests
+# --- gateway_routes_hash ------------------------------------------------------------
+(
+  sec="$TMP/sec.env"; : >"$sec"
+  save_secret() { { grep -v "^$2=" "$sec" || true; printf '%s=%s\n' "$2" "$3"; } >"$sec.new"; mv "$sec.new" "$sec"; }
+  load_secret() { local v; v="$(sed -nE "s/^$2=//p" "$sec" | head -n1)"; [[ -n "$v" ]] && printf '%s\n' "$v"; }
+  say() { echo "$*"; }; info() { echo "$*"; }
+  GATEWAY_IMAGE=caddy:2
+  docker() { echo x >>"$TMP/hashed"; printf 'noise\n%s%s\n' "$bc" "$(cat | tr -d '\n')"; }
+  h1="$(gateway_routes_hash "")"
+  pw="$(load_secret gateway GATEWAY_ROUTES_PASSWORD)"
+  assert_eq "hash: a generated password, 24 characters" 24 "${#pw}"
+  assert_eq "hash: of the generated password, from stdin" "\$2a\$14\$$pw" "$h1"
+  assert_eq "hash: the saved one reused" "$h1" "$(gateway_routes_hash "")"
+  assert_eq "hash: the same password not hashed again" "$h1" "$(gateway_routes_hash "$pw")"
+  assert_eq "hash: Caddy ran once so far" 1 "$(wc -l <"$TMP/hashed")"
+  assert_eq "hash: an own password" "${bc}mine" "$(gateway_routes_hash mine)"
+  assert_eq "hash: the own password kept" mine "$(load_secret gateway GATEWAY_ROUTES_PASSWORD)"
+  assert_eq "hash: and used by later empty runs" "${bc}mine" "$(gateway_routes_hash "")"
+  finish_tests
+)
+exit $?
