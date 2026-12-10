@@ -143,6 +143,15 @@ Then, once:
 3. The browser warns about the certificate the first time. Compare the
    fingerprint it shows with the one in the *Devices* dialog before you go on.
 
+Or, without a port of its own and with the gateway's real certificate: put it
+behind the `gateway` task with `GATEWAY_ROUTES=/status=https://127.0.0.1:9443`
+(the Pi's `DENWATCHER_STATUS_PORT`), which serves it at
+`https://<GATEWAY_DOMAIN>/status/`; the port then needs no forward on the
+router. The task tells Den-Watcher (`STATUS_TRUSTED_PROXIES`) to count the
+page's limits for each visitor the gateway names rather than for the gateway;
+that needs a Den-Watcher release newer than 4.0.44m (older ones ignore it, and their page
+does not work under a path).
+
 How the page limits guessing and keeps visitors signed in is in Den-Watcher's
 [setup guide](https://github.com/Programmer-Den/den-watcher/blob/main/docs/setup.md#8-check-the-devices-from-outside).
 Emptying the setting and running the task again takes the page down; close

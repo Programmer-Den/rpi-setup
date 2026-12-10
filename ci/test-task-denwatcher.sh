@@ -56,6 +56,7 @@ status="$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 '' ''
 assert_contains "status page: published on its port" $'      - "0.0.0.0:8090:9393"\n      - "0.0.0.0:9444:9443"\n    environment:' "$status"
 assert_contains "status page: served inside the container" 'STATUS_ADDR: ":9443"' "$status"
 assert_contains "status page: port the Devices dialog names" 'STATUS_PUBLIC_PORT: "9444"' "$status"
+assert_contains "status page: the gateway names the visitor" 'STATUS_TRUSTED_PROXIES: "172.16.0.0/12"' "$status"
 assert_lacks "compose: no away port by default" "AWAY_" "$out"
 away="$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 '' '' '' '' 9443 9444 home.example.org)"
 assert_contains "away port: published on its port" $'      - "0.0.0.0:9443:9443"\n      - "0.0.0.0:9444:9444"\n    environment:' "$away"

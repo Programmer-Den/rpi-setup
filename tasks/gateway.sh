@@ -30,7 +30,7 @@ run_gateway() {
   sub="$(gateway_path "${GATEWAY_PATH:-}")" ||
     die "GATEWAY_PATH must be a path such as /app (letters, digits and . _ ~ -), or empty for the whole name (got '${GATEWAY_PATH:-}')"
   routes="$(gateway_extra_routes "${GATEWAY_ROUTES:-}" "$sub")" ||
-    die "GATEWAY_ROUTES must be entries such as /games=http://127.0.0.1:9002, separated by spaces: each a path of its own (not GATEWAY_PATH) and an http:// address with a port (got '${GATEWAY_ROUTES:-}')"
+    die "GATEWAY_ROUTES must be entries such as /games=http://127.0.0.1:9002 or /status=https://127.0.0.1:9443, separated by spaces: each a path of its own (not GATEWAY_PATH) and an http:// address with a port, or https:// to this Pi (127.0.0.1) (got '${GATEWAY_ROUTES:-}')"
   user="${GATEWAY_ROUTES_USER:-guest}"
   [[ "$user" =~ ^[A-Za-z0-9._-]{1,64}$ ]] ||
     die "GATEWAY_ROUTES_USER must be a user name of letters, digits and . _ - (got '$user')"
@@ -52,7 +52,7 @@ run_gateway() {
   # leaves them as the running container has them, and the next run still
   # sees the change and recreates it.
   container_pull "$dir"
-  [[ -z "$routes" ]] || auth="$user $(gateway_routes_hash "${GATEWAY_ROUTES_PASSWORD:-}")"
+  ! grep -qv ' https://' <<<"$routes" || auth="$user $(gateway_routes_hash "${GATEWAY_ROUTES_PASSWORD:-}")"
   gateway_upstream_cert "$dir/upstream-cert.pem" "$up" "$GATEWAY_UPSTREAM_PORT" "$fp" "$name" && changed=1
   if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" "$sub" "$routes" "$auth" | write_if_changed "$dir/Caddyfile" 0644; then
     changed=1
@@ -68,9 +68,13 @@ run_gateway() {
   fi
   local r
   while read -r r; do
-    [[ -z "$r" ]] || say "Also: https://$domain${r%% *}/ goes to http://${r#* }, behind the user name $user and its password"
+    case "$r" in
+      '') ;;
+      *' https://'*) say "Also: https://$domain${r%% *}/ goes to ${r#* }, with its own sign-in" ;;
+      *) say "Also: https://$domain${r%% *}/ goes to http://${r#* }, behind the user name $user and its password" ;;
+    esac
   done <<<"$routes"
-  [[ -z "$routes" ]] ||
+  [[ -z "$auth" ]] ||
     info 'The password of GATEWAY_ROUTES: sudo grep GATEWAY_ROUTES_PASSWORD= /var/lib/rpi-setup/secrets/gateway.env'
   [[ -z "$sub" ]] || info "Only $sub/ goes to the app; every other address shows a sign-in page that lets nobody in"
   say "Gateway: https://$domain$sub/ (the certificate from Let's Encrypt can take a minute; see: docker logs gateway)"
@@ -186,18 +190,26 @@ gateway_path() {
 }
 
 # gateway_extra_routes SETTING [PATH] - the GATEWAY_ROUTES entries, such as
-# "/games=http://127.0.0.1:9002 /wiki=http://192.168.1.40:8080", one per
-# line as "PATH HOST:PORT". False when an entry is not PATH=http://HOST:PORT,
-# or its path is PATH (GATEWAY_PATH) or another entry's.
+# "/games=http://127.0.0.1:9002 /status=https://127.0.0.1:9443", one per
+# line as "PATH HOST:PORT", or "PATH https://127.0.0.1:PORT" for HTTPS. False
+# when an entry is not PATH=http://HOST:PORT or PATH=https://127.0.0.1:PORT,
+# or its path is PATH (GATEWAY_PATH) or another entry's. HTTPS only to this
+# Pi: its certificate is not checked, which is safe only where the
+# connection never leaves the Pi.
 gateway_extra_routes() {
-  local e p host port seen=" ${2:-} "
+  local e p scheme host port seen=" ${2:-} "
   for e in $1; do
-    [[ "$e" =~ ^([^=]+)=http://([^/:]+):([0-9]{1,5})/?$ ]] || return 1
-    host="${BASH_REMATCH[2]}" port="$((10#${BASH_REMATCH[3]}))"
+    [[ "$e" =~ ^([^=]+)=(https?)://([^/:]+):([0-9]{1,5})/?$ ]] || return 1
+    scheme="${BASH_REMATCH[2]}" host="${BASH_REMATCH[3]}" port="$((10#${BASH_REMATCH[4]}))"
     gateway_host_ok "$host" && ((port >= 1 && port <= 65535)) || return 1
+    [[ "$scheme" == http || "$host" == 127.0.0.1 ]] || return 1
     p="$(gateway_path "${e%%=*}")" && [[ -n "$p" && "$seen" != *" $p "* ]] || return 1
     seen+="$p "
-    printf '%s %s:%s\n' "$p" "$host" "$port"
+    if [[ "$scheme" == https ]]; then
+      printf '%s https://%s:%s\n' "$p" "$host" "$port"
+    else
+      printf '%s %s:%s\n' "$p" "$host" "$port"
+    fi
   done
 }
 
@@ -267,12 +279,21 @@ gateway_caddyfile() {
 # alone is redirected to PATH/). Every other address gets the decoy sign-in
 # page (gateway_decoy), and a sent form the page saying the sign-in failed.
 # Each of ROUTES ("PATH HOST:PORT" lines) goes to its app the same way, over
-# plain HTTP, ahead of the rest, behind AUTH ("USER HASH") when given.
+# plain HTTP, ahead of the rest, behind AUTH ("USER HASH") when given. A
+# "PATH https://127.0.0.1:PORT" line goes to an app on this Pi with a sign-in
+# of its own, such as Den-Watcher's status page: over HTTPS without checking
+# its (self-signed) certificate, and not behind AUTH. It sees the name the
+# browser asked for in Host, for its check of where a form comes from.
 gateway_routes() {
   local sub="${4:-}" r
   while read -r r; do
     [[ -z "$r" ]] && continue
     printf '\tredir %s %s/ 308\n\thandle_path %s/* {\n' "${r%% *}" "${r%% *}" "${r%% *}"
+    if [[ "${r#* }" == https://* ]]; then
+      printf '\t\treverse_proxy %s {\n\t\t\theader_up Host {hostport}\n\t\t\theader_up X-Forwarded-Prefix %s\n' "${r#* }" "${r%% *}"
+      printf '\t\t\ttransport http {\n\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n\t}\n'
+      continue
+    fi
     [[ -z "${6:-}" ]] || printf '\t\tbasic_auth {\n\t\t\t%s %s\n\t\t}\n' "${6%% *}" "${6#* }"
     printf '\t\treverse_proxy http://%s {\n\t\t\theader_up X-Forwarded-Prefix %s\n\t\t}\n\t}\n' "${r#* }" "${r%% *}"
   done <<<"${5:-}"

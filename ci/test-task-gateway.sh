@@ -82,12 +82,16 @@ bc='$2a$14$'
 cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20 "" $'/games 127.0.0.1:9002' "guest ${bc}abc")"
 assert_contains "caddyfile: routes behind the sign-in prompt" $'\thandle_path /games/* {\n\t\tbasic_auth {\n\t\t\tguest $2a$14$abc\n\t\t}\n\t\treverse_proxy http://127.0.0.1:9002 {' "$cf"
 assert_eq "caddyfile: the prompt on both sites" 2 "$(grep -c 'basic_auth' <<<"$cf")"
+cf="$(gateway_routes 192.168.1.30 8443 app "" $'/status https://127.0.0.1:9443\n/games 127.0.0.1:9002' "guest ${bc}abc")"
+assert_contains "caddyfile: an HTTPS route to this Pi, with the browser's name, not behind the prompt" $'\thandle_path /status/* {\n\t\treverse_proxy https://127.0.0.1:9443 {\n\t\t\theader_up Host {hostport}\n\t\t\theader_up X-Forwarded-Prefix /status\n\t\t\ttransport http {\n\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n\t}\n' "$cf"
+assert_eq "caddyfile: only the HTTP route behind the prompt" 1 "$(grep -c 'basic_auth' <<<"$cf")"
 assert_eq "caddyfile: the main app not behind it" 1 "$(grep -c 'basic_auth' <<<"$(gateway_routes 192.168.1.30 8443 app "" $'/games 127.0.0.1:9002' "guest ${bc}abc")")"
 
 # --- gateway_extra_routes -------------------------------------------------------------
 assert_eq "routes: empty" "" "$(gateway_extra_routes "")"
 assert_eq "routes: two" $'/games 127.0.0.1:9002\n/a/b host:80' "$(gateway_extra_routes '/games/=http://127.0.0.1:9002 /a/b=http://host:080/')"
-for bad in 'games=http://h:1' '/g=https://h:1' '/g=http://h' '/g=http://h:0' '/g=http://h:70000' '/g=http://h:1/x' '/=http://h:1' '/g=http://h:1 /g=http://k:2' '/g=http://bad_host:1'; do
+assert_eq "routes: https to this Pi" $'/status https://127.0.0.1:9443\n/games h:1' "$(gateway_extra_routes '/status=https://127.0.0.1:9443 /games=http://h:1')"
+for bad in 'games=http://h:1' '/g=https://h:1' '/g=https://192.168.1.9:1' '/g=ftp://h:1' '/g=http://h' '/g=http://h:0' '/g=http://h:70000' '/g=http://h:1/x' '/=http://h:1' '/g=http://h:1 /g=http://k:2' '/g=http://bad_host:1'; do
   assert_fails "routes: '$bad' refused" gateway_extra_routes "$bad"
 done
 assert_fails "routes: not GATEWAY_PATH" gateway_extra_routes '/app=http://h:1' /app
