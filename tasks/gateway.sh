@@ -10,7 +10,7 @@ TASKS+=("gateway|HTTPS gateway: :443 with Let's Encrypt, forwarded encrypted to 
 
 run_gateway() {
   : "${GATEWAY_UPSTREAM_PORT:=443}" "${GATEWAY_IMAGE:=caddy:2}"
-  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan
+  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan sub
   domain="$(gateway_domain "${GATEWAY_DOMAIN:-}")" ||
     die "Set GATEWAY_DOMAIN to the public name of this Pi, such as app.example.org (got '${GATEWAY_DOMAIN:-}'): it must point to your router's public address, and the router must forward TCP 443 to the Pi"
   up="${GATEWAY_UPSTREAM:-}"
@@ -27,6 +27,8 @@ run_gateway() {
   [[ -z "$email" || "$email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] ||
     die "GATEWAY_EMAIL must be an email address or empty (got '$email')"
   require_image_ref GATEWAY_IMAGE
+  sub="$(gateway_path "${GATEWAY_PATH:-}")" ||
+    die "GATEWAY_PATH must be a path such as /app (letters, digits and . _ ~ -), or empty for the whole name (got '${GATEWAY_PATH:-}')"
   lan="$(gateway_lan "${GATEWAY_LAN_ADDRESS:-}")" ||
     die "GATEWAY_LAN_ADDRESS must be this Pi's IPv4 address in the LAN, such as 192.168.1.20, no, or empty for the Pi's own address (got '${GATEWAY_LAN_ADDRESS:-}')"
   gateway_check_port
@@ -35,14 +37,16 @@ run_gateway() {
 
   local dir changed=0
   dir="$(container_dir gateway)"
-  install -m 0755 -d "$dir" "$dir/data" "$dir/config"
+  install -m 0755 -d "$dir" "$dir/data" "$dir/config" "$dir/decoy"
+  gateway_decoy | write_if_changed "$dir/decoy/index.html" 0644 || true
+  gateway_decoy failed | write_if_changed "$dir/decoy/failed.html" 0644 || true
   gateway_compose "$GATEWAY_IMAGE" | write_if_changed "$dir/docker-compose.yml" 0644 || true
   # Pulled before the files the container mounts change, so a failed pull
   # leaves them as the running container has them, and the next run still
   # sees the change and recreates it.
   container_pull "$dir"
   gateway_upstream_cert "$dir/upstream-cert.pem" "$up" "$GATEWAY_UPSTREAM_PORT" "$fp" "$name" && changed=1
-  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" | write_if_changed "$dir/Caddyfile" 0644; then
+  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" "$sub" | write_if_changed "$dir/Caddyfile" 0644; then
     changed=1
   fi
   container_up "$dir" gateway "$changed"
@@ -54,9 +58,10 @@ run_gateway() {
       warn "The app at $up:$GATEWAY_UPSTREAM_PORT does not answer yet; the gateway forwards to it as soon as it does"
     fi
   fi
-  say "Gateway: https://$domain (the certificate from Let's Encrypt can take a minute; see: docker logs gateway)"
+  [[ -z "$sub" ]] || info "Only $sub/ goes to the app; every other address shows a sign-in page that lets nobody in"
+  say "Gateway: https://$domain$sub/ (the certificate from Let's Encrypt can take a minute; see: docker logs gateway)"
   [[ -z "$lan" ]] ||
-    say "At home also: https://$lan (own certificate: the browser warns once; passkeys only work at https://$domain)"
+    say "At home also: https://$lan$sub/ (own certificate: the browser warns once; passkeys only work at https://$domain)"
   info 'The router must forward TCP 443 to this Pi; Let'"'"'s Encrypt checks the name over that port too.'
 }
 
@@ -156,7 +161,17 @@ gateway_lan() {
   esac
 }
 
-# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] - Caddy's
+# gateway_path SETTING - the path the app is served under, such as /app,
+# without a slash at the end; nothing for an empty SETTING (the whole name).
+# False for anything else.
+gateway_path() {
+  [[ -n "$1" ]] || return 0
+  local p="${1%/}"
+  [[ "$p" =~ ^(/[A-Za-z0-9._~-]+)+$ && ! "$p" =~ /\.\.?(/|$) ]] || return 1
+  printf '%s\n' "$p"
+}
+
+# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] [PATH] - Caddy's
 # configuration: HTTPS for DOMAIN on 443 with a certificate from Let's
 # Encrypt, proven over 443 itself (TLS-ALPN), so port 80 stays with the web
 # task or Pi-hole; no redirect from port 80 either. With LAN, the Pi's LAN
@@ -165,9 +180,10 @@ gateway_lan() {
 # (no NAT loopback). Everything goes to the app at HOST:PORT over HTTPS,
 # trusting only the pinned certificate, checked for NAME (or HOST). Caddy sets
 # X-Forwarded-For to the client's address (it trusts no incoming one), so the
-# app can see who is calling. The name gets HSTS. No admin API.
+# app can see who is calling. The name gets HSTS. No admin API. With PATH,
+# only PATH/ goes to the app (see gateway_routes).
 gateway_caddyfile() {
-  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}"
+  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}" sub="${7:-}"
   printf '# Managed by rpi-setup (tasks/gateway.sh); changes are overwritten.\n{\n'
   # Only HTTP/1.1 and HTTP/2: HTTP/3 would need UDP 443 open on the router
   # and the firewall, and browsers would try it first for nothing.
@@ -183,21 +199,88 @@ gateway_caddyfile() {
   # it. Not for an IP address (browsers ignore it there), and not for other
   # names under the same domain.
   printf '\theader Strict-Transport-Security "max-age=31536000"\n'
-  gateway_proxy "$host" "$port" "$name"
+  gateway_routes "$host" "$port" "$name" "$sub"
   printf '}\n'
   if [[ -n "$lan" ]]; then
     printf '\n%s:443 {\n\ttls {\n\t\tissuer internal {\n\t\t\tlifetime 365d\n\t\t}\n\t}\n' "$lan"
-    gateway_proxy "$host" "$port" "$name"
+    gateway_routes "$host" "$port" "$name" "$sub"
     printf '}\n'
   fi
 }
 
-# gateway_proxy HOST PORT [NAME] - the reverse_proxy block of a site.
+# gateway_routes HOST PORT [NAME] [PATH] - what a site does: pass everything
+# to the app, or with PATH only PATH/, without PATH in front (PATH alone is
+# redirected to PATH/). Every other address gets the decoy sign-in page
+# (gateway_decoy), and a sent form the page saying the sign-in failed.
+gateway_routes() {
+  local sub="${4:-}"
+  if [[ -z "$sub" ]]; then
+    gateway_proxy "$1" "$2" "${3:-}"
+    return 0
+  fi
+  printf '\tredir %s %s/ 308\n\thandle_path %s/* {\n' "$sub" "$sub" "$sub"
+  gateway_proxy "$1" "$2" "${3:-}" "$sub" | sed 's/^/\t/'
+  printf '\t}\n\thandle {\n\t\troot * /etc/caddy/decoy\n\t\theader Cache-Control no-store\n'
+  printf '\t\theader Content-Security-Policy "%s"\n' \
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+  printf '\t\troute {\n\t\t\t@post method POST\n\t\t\trewrite @post /failed.html\n\t\t\tmethod @post GET\n'
+  printf '\t\t\t@page not path /failed.html\n\t\t\trewrite @page /index.html\n\t\t\tfile_server\n\t\t}\n\t}\n'
+}
+
+# gateway_proxy HOST PORT [NAME] [PATH] - the reverse_proxy block of a site.
+# The app sees the name the browser asked for in Host (Caddy would send the
+# app's own address to an HTTPS app), for its checks of where a request
+# comes from. It learns PATH from X-Forwarded-Prefix; one the client sends
+# is dropped.
 gateway_proxy() {
-  printf '\treverse_proxy https://%s:%s {\n\t\ttransport http {\n' "$1" "$2"
-  printf '\t\t\ttls_trust_pool file /etc/caddy/upstream-cert.pem\n'
+  printf '\treverse_proxy https://%s:%s {\n\t\theader_up Host {hostport}\n' "$1" "$2"
+  if [[ -n "${4:-}" ]]; then
+    printf '\t\theader_up X-Forwarded-Prefix %s\n' "$4"
+  else
+    printf '\t\theader_up -X-Forwarded-Prefix\n'
+  fi
+  printf '\t\ttransport http {\n\t\t\ttls_trust_pool file /etc/caddy/upstream-cert.pem\n'
   [[ -z "${3:-}" ]] || printf '\t\t\ttls_server_name %s\n' "$3"
   printf '\t\t}\n\t}\n'
+}
+
+# gateway_decoy [failed] - the sign-in page outside GATEWAY_PATH. It names
+# nothing and lets nobody in: the form only leads to the same page saying
+# the sign-in failed. No script, nothing loaded from elsewhere.
+gateway_decoy() {
+  local note=''
+  [[ "${1:-}" != failed ]] || note='<p class="err" role="alert">Invalid username or password.</p>'
+  cat <<EOF
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Sign in</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f3f4f6;color:#111827;font:16px/1.5 system-ui,sans-serif}
+form{width:min(320px,86vw);padding:32px;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.15)}
+h1{margin:0 0 16px;font-size:22px;font-weight:600}
+label{display:block;margin:12px 0 4px;font-size:14px}
+input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #9ca3af;border-radius:6px;font:inherit}
+button{width:100%;margin-top:20px;padding:10px;border:0;border-radius:6px;background:#374151;color:#fff;font:inherit;cursor:pointer}
+.err{margin:0;color:#b91c1c;font-size:14px}
+</style>
+</head>
+<body>
+<form method="post" action="/">
+<h1>Sign in</h1>
+$note
+<label for="u">Username</label>
+<input id="u" name="username" autocomplete="username" required>
+<label for="p">Password</label>
+<input id="p" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form>
+</body>
+</html>
+EOF
 }
 
 # gateway_compose IMAGE - the compose file: Caddy on the host's network (it
@@ -214,6 +297,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./upstream-cert.pem:/etc/caddy/upstream-cert.pem:ro
+      - ./decoy:/etc/caddy/decoy:ro
       - ./data:/data
       - ./config:/config
     tmpfs:

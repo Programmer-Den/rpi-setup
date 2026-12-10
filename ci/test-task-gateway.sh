@@ -52,6 +52,9 @@ assert_contains "caddyfile: the name in the app's certificate" 'tls_server_name 
 assert_lacks "caddyfile: no email line without one" 'email' "$(gateway_caddyfile app.example.org app-host 8443)"
 assert_lacks "caddyfile: no server name without one (the address is checked)" 'tls_server_name' "$(gateway_caddyfile app.example.org app-host 8443)"
 assert_lacks "caddyfile: no LAN site without an address" 'issuer internal' "$cf"
+assert_contains "caddyfile: the app sees the name the browser asked for" $'\t\theader_up Host {hostport}\n' "$cf"
+assert_contains "caddyfile: without a path a client's X-Forwarded-Prefix is dropped" 'header_up -X-Forwarded-Prefix' "$cf"
+assert_lacks "caddyfile: without a path no decoy page" 'decoy' "$cf"
 assert_lacks "caddyfile: no trust store change without a LAN site" 'skip_install_trust' "$cf"
 cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20)"
 assert_contains "caddyfile: the LAN address on 443" $'\n192.168.1.20:443 {\n\ttls {\n\t\tissuer internal {\n\t\t\tlifetime 365d\n\t\t}\n\t}\n\treverse_proxy https://192.168.1.30:8443 {' "$cf"
@@ -61,6 +64,23 @@ assert_contains "caddyfile: Caddy's CA stays out of the trust store" $'\tskip_in
 assert_eq "caddyfile: both sites trust only the pinned certificate" 2 "$(grep -c 'tls_trust_pool file /etc/caddy/upstream-cert.pem' <<<"$cf")"
 assert_eq "caddyfile: both sites check the app's name" 2 "$(grep -c 'tls_server_name app' <<<"$cf")"
 assert_eq "caddyfile: HSTS only for the name, not the LAN address" 1 "$(grep -c 'Strict-Transport-Security' <<<"$cf")"
+cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20 /app)"
+assert_contains "caddyfile: the path alone goes to path/" $'\tredir /app /app/ 308\n\thandle_path /app/* {\n\t\treverse_proxy https://192.168.1.30:8443 {\n\t\t\theader_up Host {hostport}\n\t\t\theader_up X-Forwarded-Prefix /app\n' "$cf"
+assert_contains "caddyfile: everything else gets the decoy page" $'\thandle {\n\t\troot * /etc/caddy/decoy\n' "$cf"
+assert_contains "caddyfile: a sent decoy form fails" $'\t\t\trewrite @post /failed.html\n\t\t\tmethod @post GET\n' "$cf"
+assert_eq "caddyfile: both sites keep the app under the path" 2 "$(grep -c 'handle_path /app/\*' <<<"$cf")"
+
+# --- gateway_path / gateway_decoy ---------------------------------------------------
+assert_eq "path: empty is the whole name" "" "$(gateway_path "")"
+assert_eq "path: a path" /app "$(gateway_path /app)"
+assert_eq "path: slash at the end dropped" /a/b-c.d_e~f "$(gateway_path /a/b-c.d_e~f/)"
+for bad in / app /a//b '/a b' /a/../b /. '/a;b' '/a{b}' /a%20 '/a/*'; do
+  assert_fails "path: '$bad' refused" gateway_path "$bad"
+done
+assert_contains "decoy: a sign-in form" '<form method="post" action="/">' "$(gateway_decoy)"
+assert_lacks "decoy: no error before a try" 'Invalid' "$(gateway_decoy)"
+assert_contains "decoy: every try fails" 'Invalid username or password.' "$(gateway_decoy failed)"
+assert_lacks "decoy: no script" '<script' "$(gateway_decoy failed)"
 
 assert_eq "lan: an address" 192.168.1.20 "$(gateway_lan 192.168.1.20)"
 assert_eq "lan: no" "" "$(gateway_lan no)"
@@ -77,6 +97,8 @@ if command -v caddy >/dev/null 2>&1; then
   assert_ok "caddy accepts the Caddyfile" caddy adapt --config "$TMP/Caddyfile"
   gateway_caddyfile app.example.org 192.168.1.30 8443 me@example.org app 192.168.1.20 >"$TMP/Caddyfile"
   assert_ok "caddy accepts the Caddyfile with a LAN address" caddy adapt --config "$TMP/Caddyfile"
+  gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20 /app >"$TMP/Caddyfile"
+  assert_ok "caddy accepts the Caddyfile with a path" caddy adapt --config "$TMP/Caddyfile"
 else
   skip "caddy adapt (caddy missing)"
 fi
@@ -89,6 +111,7 @@ assert_contains "compose: read-only" 'read_only: true' "$compose"
 assert_contains "compose: only binding low ports" $'cap_add:\n      - NET_BIND_SERVICE' "$compose"
 assert_contains "compose: Caddyfile read-only" './Caddyfile:/etc/caddy/Caddyfile:ro' "$compose"
 assert_contains "compose: pinned certificate read-only" './upstream-cert.pem:/etc/caddy/upstream-cert.pem:ro' "$compose"
+assert_contains "compose: decoy page read-only" './decoy:/etc/caddy/decoy:ro' "$compose"
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
   assert_eq "compose: valid YAML" "gateway" \
     "$(printf '%s\n' "$compose" | python3 -c 'import sys,yaml; print(yaml.safe_load(sys.stdin)["services"]["gateway"]["container_name"])')"
@@ -115,6 +138,8 @@ run_with GATEWAY_DOMAIN=app.example.org GATEWAY_UPSTREAM=192.168.1.30 GATEWAY_UP
 assert_contains "a bad fingerprint stops the task" "GATEWAY_UPSTREAM_FINGERPRINT must be" "$(cat "$TMP/err")"
 run_with GATEWAY_DOMAIN=app.example.org GATEWAY_UPSTREAM=192.168.1.30 GATEWAY_EMAIL='a b@c'
 assert_contains "a bad email stops the task" "GATEWAY_EMAIL must be" "$(cat "$TMP/err")"
+run_with GATEWAY_DOMAIN=app.example.org GATEWAY_UPSTREAM=192.168.1.30 GATEWAY_PATH=app
+assert_contains "a bad path stops the task" "GATEWAY_PATH must be" "$(cat "$TMP/err")"
 assert_ok "bad settings: Docker was not touched" test ! -e "$TMP/reached"
 run_with GATEWAY_DOMAIN=app.example.org GATEWAY_UPSTREAM=app-host GATEWAY_UPSTREAM_NAME=app GATEWAY_UPSTREAM_FINGERPRINT="$colons" GATEWAY_EMAIL=me@example.org
 assert_ok "good settings go on to Docker" test -e "$TMP/reached"
