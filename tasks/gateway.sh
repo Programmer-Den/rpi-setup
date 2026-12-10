@@ -10,7 +10,7 @@ TASKS+=("gateway|HTTPS gateway: :443 with Let's Encrypt, forwarded encrypted to 
 
 run_gateway() {
   : "${GATEWAY_UPSTREAM_PORT:=443}" "${GATEWAY_IMAGE:=caddy:2}"
-  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan sub routes
+  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan sub routes auth="" user
   domain="$(gateway_domain "${GATEWAY_DOMAIN:-}")" ||
     die "Set GATEWAY_DOMAIN to the public name of this Pi, such as app.example.org (got '${GATEWAY_DOMAIN:-}'): it must point to your router's public address, and the router must forward TCP 443 to the Pi"
   up="${GATEWAY_UPSTREAM:-}"
@@ -31,6 +31,11 @@ run_gateway() {
     die "GATEWAY_PATH must be a path such as /app (letters, digits and . _ ~ -), or empty for the whole name (got '${GATEWAY_PATH:-}')"
   routes="$(gateway_extra_routes "${GATEWAY_ROUTES:-}" "$sub")" ||
     die "GATEWAY_ROUTES must be entries such as /games=http://127.0.0.1:9002, separated by spaces: each a path of its own (not GATEWAY_PATH) and an http:// address with a port (got '${GATEWAY_ROUTES:-}')"
+  user="${GATEWAY_ROUTES_USER:-guest}"
+  [[ "$user" =~ ^[A-Za-z0-9._-]{1,64}$ ]] ||
+    die "GATEWAY_ROUTES_USER must be a user name of letters, digits and . _ - (got '$user')"
+  [[ "${GATEWAY_ROUTES_PASSWORD:-}" != *[[:space:]]* ]] ||
+    die 'GATEWAY_ROUTES_PASSWORD must not contain spaces'
   lan="$(gateway_lan "${GATEWAY_LAN_ADDRESS:-}")" ||
     die "GATEWAY_LAN_ADDRESS must be this Pi's IPv4 address in the LAN, such as 192.168.1.20, no, or empty for the Pi's own address (got '${GATEWAY_LAN_ADDRESS:-}')"
   gateway_check_port
@@ -47,8 +52,9 @@ run_gateway() {
   # leaves them as the running container has them, and the next run still
   # sees the change and recreates it.
   container_pull "$dir"
+  [[ -z "$routes" ]] || auth="$user $(gateway_routes_hash "${GATEWAY_ROUTES_PASSWORD:-}")"
   gateway_upstream_cert "$dir/upstream-cert.pem" "$up" "$GATEWAY_UPSTREAM_PORT" "$fp" "$name" && changed=1
-  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" "$sub" "$routes" | write_if_changed "$dir/Caddyfile" 0644; then
+  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" "$sub" "$routes" "$auth" | write_if_changed "$dir/Caddyfile" 0644; then
     changed=1
   fi
   container_up "$dir" gateway "$changed"
@@ -62,8 +68,10 @@ run_gateway() {
   fi
   local r
   while read -r r; do
-    [[ -z "$r" ]] || say "Also: https://$domain${r%% *}/ goes to http://${r#* }"
+    [[ -z "$r" ]] || say "Also: https://$domain${r%% *}/ goes to http://${r#* }, behind the user name $user and its password"
   done <<<"$routes"
+  [[ -z "$routes" ]] ||
+    info 'The password of GATEWAY_ROUTES: sudo grep GATEWAY_ROUTES_PASSWORD= /var/lib/rpi-setup/secrets/gateway.env'
   [[ -z "$sub" ]] || info "Only $sub/ goes to the app; every other address shows a sign-in page that lets nobody in"
   say "Gateway: https://$domain$sub/ (the certificate from Let's Encrypt can take a minute; see: docker logs gateway)"
   [[ -z "$lan" ]] ||
@@ -193,7 +201,29 @@ gateway_extra_routes() {
   done
 }
 
-# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] [PATH] [ROUTES] - Caddy's
+# gateway_routes_hash PASSWORD - the bcrypt hash of the password in front of
+# GATEWAY_ROUTES. PASSWORD empty: the saved one, or a new one, generated and
+# printed once. The hash is saved with it and reused while the password stays
+# the same, so the Caddyfile only changes when the password does. Hashed by
+# Caddy's own image (GATEWAY_IMAGE), the password read from stdin.
+gateway_routes_hash() {
+  local pw="$1" hash
+  if [[ -z "$pw" ]] && ! pw="$(load_secret gateway GATEWAY_ROUTES_PASSWORD)"; then
+    new_secret pw gateway GATEWAY_ROUTES_PASSWORD 'password for GATEWAY_ROUTES' 24 >&2
+  fi
+  if [[ "$(load_secret gateway GATEWAY_ROUTES_PASSWORD || true)" == "$pw" ]] &&
+    hash="$(load_secret gateway GATEWAY_ROUTES_HASH)" && [[ "$hash" == "\$2"* ]]; then
+    printf '%s\n' "$hash"
+    return 0
+  fi
+  hash="$(printf '%s\n' "$pw" | docker run --rm -i --network none "$GATEWAY_IMAGE" caddy hash-password 2>/dev/null | tail -n1)"
+  [[ "$hash" == "\$2"* ]] || die "Could not hash the password for GATEWAY_ROUTES with $GATEWAY_IMAGE"
+  save_secret gateway GATEWAY_ROUTES_PASSWORD "$pw"
+  save_secret gateway GATEWAY_ROUTES_HASH "$hash"
+  printf '%s\n' "$hash"
+}
+
+# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] [PATH] [ROUTES] [AUTH] - Caddy's
 # configuration: HTTPS for DOMAIN on 443 with a certificate from Let's
 # Encrypt, proven over 443 itself (TLS-ALPN), so port 80 stays with the web
 # task or Pi-hole; no redirect from port 80 either. With LAN, the Pi's LAN
@@ -204,9 +234,10 @@ gateway_extra_routes() {
 # X-Forwarded-For to the client's address (it trusts no incoming one), so the
 # app can see who is calling. The name gets HSTS. No admin API. With PATH,
 # only PATH/ goes to the app (see gateway_routes). ROUTES, from
-# gateway_extra_routes, send more paths to other apps over plain HTTP.
+# gateway_extra_routes, send more paths to other apps over plain HTTP, behind
+# AUTH ("USER BCRYPT-HASH"), the browser's own sign-in prompt.
 gateway_caddyfile() {
-  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}" sub="${7:-}" routes="${8:-}"
+  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}" sub="${7:-}" routes="${8:-}" auth="${9:-}"
   printf '# Managed by rpi-setup (tasks/gateway.sh); changes are overwritten.\n{\n'
   # Only HTTP/1.1 and HTTP/2: HTTP/3 would need UDP 443 open on the router
   # and the firewall, and browsers would try it first for nothing.
@@ -222,26 +253,27 @@ gateway_caddyfile() {
   # it. Not for an IP address (browsers ignore it there), and not for other
   # names under the same domain.
   printf '\theader Strict-Transport-Security "max-age=31536000"\n'
-  gateway_routes "$host" "$port" "$name" "$sub" "$routes"
+  gateway_routes "$host" "$port" "$name" "$sub" "$routes" "$auth"
   printf '}\n'
   if [[ -n "$lan" ]]; then
     printf '\n%s:443 {\n\ttls {\n\t\tissuer internal {\n\t\t\tlifetime 365d\n\t\t}\n\t}\n' "$lan"
-    gateway_routes "$host" "$port" "$name" "$sub" "$routes"
+    gateway_routes "$host" "$port" "$name" "$sub" "$routes" "$auth"
     printf '}\n'
   fi
 }
 
-# gateway_routes HOST PORT [NAME] [PATH] [ROUTES] - what a site does: pass
+# gateway_routes HOST PORT [NAME] [PATH] [ROUTES] [AUTH] - what a site does: pass
 # everything to the app, or with PATH only PATH/, without PATH in front (PATH
 # alone is redirected to PATH/). Every other address gets the decoy sign-in
 # page (gateway_decoy), and a sent form the page saying the sign-in failed.
 # Each of ROUTES ("PATH HOST:PORT" lines) goes to its app the same way, over
-# plain HTTP, ahead of the rest.
+# plain HTTP, ahead of the rest, behind AUTH ("USER HASH") when given.
 gateway_routes() {
   local sub="${4:-}" r
   while read -r r; do
     [[ -z "$r" ]] && continue
     printf '\tredir %s %s/ 308\n\thandle_path %s/* {\n' "${r%% *}" "${r%% *}" "${r%% *}"
+    [[ -z "${6:-}" ]] || printf '\t\tbasic_auth {\n\t\t\t%s %s\n\t\t}\n' "${6%% *}" "${6#* }"
     printf '\t\treverse_proxy http://%s {\n\t\t\theader_up X-Forwarded-Prefix %s\n\t\t}\n\t}\n' "${r#* }" "${r%% *}"
   done <<<"${5:-}"
   if [[ -z "$sub" && -n "${5:-}" ]]; then
