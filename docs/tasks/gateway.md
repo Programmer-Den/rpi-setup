@@ -29,13 +29,15 @@ are shown and it is taken down again.
 | `GATEWAY_UPSTREAM_FINGERPRINT` | empty: the first one seen | SHA-256 fingerprint of the app's certificate, with or without colons. Empty: the certificate the app shows on the first run is pinned and its fingerprint printed, to compare. A new value pins the app's new certificate (see below). |
 | `GATEWAY_EMAIL` | empty | Email address Let's Encrypt writes to before a certificate expires (Caddy renews on its own, so this only matters when that fails). No account is made. |
 | `GATEWAY_LAN_ADDRESS` | empty: the Pi's own address | The Pi's IPv4 address in the LAN, where the gateway answers too, with a certificate from Caddy's own CA; `no` turns it off. See "At home" below. |
+| `GATEWAY_PATH` | empty: the whole name | Serve the app only under this path, such as `/app`. See "Under a path" below. |
 | `GATEWAY_IMAGE` | `caddy:2` | Docker image of Caddy. |
 
 ## What it installs and changes
 
 - `/opt/gateway/`: `docker-compose.yml`, `Caddyfile`, `upstream-cert.pem`
-  (the app's certificate, which is public), and `data/` with the certificate
-  from Let's Encrypt and its key.
+  (the app's certificate, which is public), `decoy/` with the sign-in page
+  shown outside `GATEWAY_PATH`, and `data/` with the certificate from Let's
+  Encrypt and its key.
 - The `gateway` container: the host's network (so it sees the clients' real
   addresses and needs no published port), read-only file system, every
   capability dropped except binding port 443, restarts on its own, no admin
@@ -76,6 +78,22 @@ in your own settings file, not in this repository.
 - The task ends by asking the app for `/` through the pinned certificate and
   warns when it does not answer yet.
 
+## Under a path
+
+With `GATEWAY_PATH=/app` the app is at `https://GATEWAY_DOMAIN/app/` (and
+`/app` alone redirects there), on the LAN address too. Everything else,
+the name alone included, shows a plain sign-in page that names nothing:
+whatever is typed into it, it answers "Invalid username or password", and
+nothing stands behind it. It loads nothing from elsewhere and runs no script.
+
+- Caddy passes `/app/...` on as `/...` and sets `X-Forwarded-Prefix: /app`,
+  so the app can build its links with the path. The app has to support
+  that: one that writes links starting with `/` breaks under a path. Without
+  `GATEWAY_PATH`, an `X-Forwarded-Prefix` the client sends is dropped.
+- The path only keeps the app out of sight of someone who opens the name; it
+  is not a password. Pick one that is not easy to guess if that matters.
+- Links others were given without the path stop working; send them again.
+
 ## At home
 
 Many routers cannot reach their own public address from inside the network
@@ -99,7 +117,8 @@ this.
   `pihole` task leaves 443 alone from then on. Another program on 443 stops
   the task.
 - Only HTTP/1.1 and HTTP/2: HTTP/3 would need UDP 443 open as well.
-- One app per Pi: everything on `GATEWAY_DOMAIN` goes to it.
+- One app per Pi: everything on `GATEWAY_DOMAIN` (or under `GATEWAY_PATH`)
+  goes to it.
 - A newer Caddy comes with `sudo bash update.sh`; a changed setting with a
   re-run of the task.
 - `check.sh` reports the container, port 443 and whether the app answers
