@@ -70,6 +70,22 @@ assert_contains "caddyfile: everything else gets the decoy page" $'\thandle {\n\
 assert_contains "caddyfile: a sent decoy form fails" $'\t\t\trewrite @post /failed.html\n\t\t\tmethod @post GET\n' "$cf"
 assert_eq "caddyfile: both sites keep the app under the path" 2 "$(grep -c 'handle_path /app/\*' <<<"$cf")"
 
+cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app "" "" $'/games 127.0.0.1:9002\n/wiki 10.0.0.4:80')"
+assert_contains "caddyfile: a route goes to its app over HTTP" $'\tredir /games /games/ 308\n\thandle_path /games/* {\n\t\treverse_proxy http://127.0.0.1:9002 {\n\t\t\theader_up X-Forwarded-Prefix /games\n\t\t}\n\t}\n' "$cf"
+assert_contains "caddyfile: every route" 'reverse_proxy http://10.0.0.4:80 {' "$cf"
+assert_contains "caddyfile: with routes the app takes the rest" $'\thandle {\n\t\treverse_proxy https://192.168.1.30:8443 {' "$cf"
+cf="$(gateway_caddyfile app.example.org 192.168.1.30 8443 "" app 192.168.1.20 /app $'/games 127.0.0.1:9002')"
+assert_eq "caddyfile: routes on both sites" 2 "$(grep -c 'handle_path /games/\*' <<<"$cf")"
+assert_contains "caddyfile: routes next to a path and the decoy" 'root * /etc/caddy/decoy' "$cf"
+
+# --- gateway_extra_routes -------------------------------------------------------------
+assert_eq "routes: empty" "" "$(gateway_extra_routes "")"
+assert_eq "routes: two" $'/games 127.0.0.1:9002\n/a/b host:80' "$(gateway_extra_routes '/games/=http://127.0.0.1:9002 /a/b=http://host:080/')"
+for bad in 'games=http://h:1' '/g=https://h:1' '/g=http://h' '/g=http://h:0' '/g=http://h:70000' '/g=http://h:1/x' '/=http://h:1' '/g=http://h:1 /g=http://k:2' '/g=http://bad_host:1'; do
+  assert_fails "routes: '$bad' refused" gateway_extra_routes "$bad"
+done
+assert_fails "routes: not GATEWAY_PATH" gateway_extra_routes '/app=http://h:1' /app
+
 # --- gateway_path / gateway_decoy ---------------------------------------------------
 assert_eq "path: empty is the whole name" "" "$(gateway_path "")"
 assert_eq "path: a path" /app "$(gateway_path /app)"

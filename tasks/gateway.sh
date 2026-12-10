@@ -10,7 +10,7 @@ TASKS+=("gateway|HTTPS gateway: :443 with Let's Encrypt, forwarded encrypted to 
 
 run_gateway() {
   : "${GATEWAY_UPSTREAM_PORT:=443}" "${GATEWAY_IMAGE:=caddy:2}"
-  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan sub
+  local domain up name fp="" email="${GATEWAY_EMAIL:-}" lan sub routes
   domain="$(gateway_domain "${GATEWAY_DOMAIN:-}")" ||
     die "Set GATEWAY_DOMAIN to the public name of this Pi, such as app.example.org (got '${GATEWAY_DOMAIN:-}'): it must point to your router's public address, and the router must forward TCP 443 to the Pi"
   up="${GATEWAY_UPSTREAM:-}"
@@ -29,6 +29,8 @@ run_gateway() {
   require_image_ref GATEWAY_IMAGE
   sub="$(gateway_path "${GATEWAY_PATH:-}")" ||
     die "GATEWAY_PATH must be a path such as /app (letters, digits and . _ ~ -), or empty for the whole name (got '${GATEWAY_PATH:-}')"
+  routes="$(gateway_extra_routes "${GATEWAY_ROUTES:-}" "$sub")" ||
+    die "GATEWAY_ROUTES must be entries such as /games=http://127.0.0.1:9002, separated by spaces: each a path of its own (not GATEWAY_PATH) and an http:// address with a port (got '${GATEWAY_ROUTES:-}')"
   lan="$(gateway_lan "${GATEWAY_LAN_ADDRESS:-}")" ||
     die "GATEWAY_LAN_ADDRESS must be this Pi's IPv4 address in the LAN, such as 192.168.1.20, no, or empty for the Pi's own address (got '${GATEWAY_LAN_ADDRESS:-}')"
   gateway_check_port
@@ -46,7 +48,7 @@ run_gateway() {
   # sees the change and recreates it.
   container_pull "$dir"
   gateway_upstream_cert "$dir/upstream-cert.pem" "$up" "$GATEWAY_UPSTREAM_PORT" "$fp" "$name" && changed=1
-  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" "$sub" | write_if_changed "$dir/Caddyfile" 0644; then
+  if gateway_caddyfile "$domain" "$up" "$GATEWAY_UPSTREAM_PORT" "$email" "$name" "$lan" "$sub" "$routes" | write_if_changed "$dir/Caddyfile" 0644; then
     changed=1
   fi
   container_up "$dir" gateway "$changed"
@@ -58,6 +60,10 @@ run_gateway() {
       warn "The app at $up:$GATEWAY_UPSTREAM_PORT does not answer yet; the gateway forwards to it as soon as it does"
     fi
   fi
+  local r
+  while read -r r; do
+    [[ -z "$r" ]] || say "Also: https://$domain${r%% *}/ goes to http://${r#* }"
+  done <<<"$routes"
   [[ -z "$sub" ]] || info "Only $sub/ goes to the app; every other address shows a sign-in page that lets nobody in"
   say "Gateway: https://$domain$sub/ (the certificate from Let's Encrypt can take a minute; see: docker logs gateway)"
   [[ -z "$lan" ]] ||
@@ -171,7 +177,23 @@ gateway_path() {
   printf '%s\n' "$p"
 }
 
-# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] [PATH] - Caddy's
+# gateway_extra_routes SETTING [PATH] - the GATEWAY_ROUTES entries, such as
+# "/games=http://127.0.0.1:9002 /wiki=http://192.168.1.40:8080", one per
+# line as "PATH HOST:PORT". False when an entry is not PATH=http://HOST:PORT,
+# or its path is PATH (GATEWAY_PATH) or another entry's.
+gateway_extra_routes() {
+  local e p host port seen=" ${2:-} "
+  for e in $1; do
+    [[ "$e" =~ ^([^=]+)=http://([^/:]+):([0-9]{1,5})/?$ ]] || return 1
+    host="${BASH_REMATCH[2]}" port="$((10#${BASH_REMATCH[3]}))"
+    gateway_host_ok "$host" && ((port >= 1 && port <= 65535)) || return 1
+    p="$(gateway_path "${e%%=*}")" && [[ -n "$p" && "$seen" != *" $p "* ]] || return 1
+    seen+="$p "
+    printf '%s %s:%s\n' "$p" "$host" "$port"
+  done
+}
+
+# gateway_caddyfile DOMAIN HOST PORT [EMAIL] [NAME] [LAN] [PATH] [ROUTES] - Caddy's
 # configuration: HTTPS for DOMAIN on 443 with a certificate from Let's
 # Encrypt, proven over 443 itself (TLS-ALPN), so port 80 stays with the web
 # task or Pi-hole; no redirect from port 80 either. With LAN, the Pi's LAN
@@ -181,9 +203,10 @@ gateway_path() {
 # trusting only the pinned certificate, checked for NAME (or HOST). Caddy sets
 # X-Forwarded-For to the client's address (it trusts no incoming one), so the
 # app can see who is calling. The name gets HSTS. No admin API. With PATH,
-# only PATH/ goes to the app (see gateway_routes).
+# only PATH/ goes to the app (see gateway_routes). ROUTES, from
+# gateway_extra_routes, send more paths to other apps over plain HTTP.
 gateway_caddyfile() {
-  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}" sub="${7:-}"
+  local domain="$1" host="$2" port="$3" email="${4:-}" name="${5:-}" lan="${6:-}" sub="${7:-}" routes="${8:-}"
   printf '# Managed by rpi-setup (tasks/gateway.sh); changes are overwritten.\n{\n'
   # Only HTTP/1.1 and HTTP/2: HTTP/3 would need UDP 443 open on the router
   # and the firewall, and browsers would try it first for nothing.
@@ -199,21 +222,34 @@ gateway_caddyfile() {
   # it. Not for an IP address (browsers ignore it there), and not for other
   # names under the same domain.
   printf '\theader Strict-Transport-Security "max-age=31536000"\n'
-  gateway_routes "$host" "$port" "$name" "$sub"
+  gateway_routes "$host" "$port" "$name" "$sub" "$routes"
   printf '}\n'
   if [[ -n "$lan" ]]; then
     printf '\n%s:443 {\n\ttls {\n\t\tissuer internal {\n\t\t\tlifetime 365d\n\t\t}\n\t}\n' "$lan"
-    gateway_routes "$host" "$port" "$name" "$sub"
+    gateway_routes "$host" "$port" "$name" "$sub" "$routes"
     printf '}\n'
   fi
 }
 
-# gateway_routes HOST PORT [NAME] [PATH] - what a site does: pass everything
-# to the app, or with PATH only PATH/, without PATH in front (PATH alone is
-# redirected to PATH/). Every other address gets the decoy sign-in page
-# (gateway_decoy), and a sent form the page saying the sign-in failed.
+# gateway_routes HOST PORT [NAME] [PATH] [ROUTES] - what a site does: pass
+# everything to the app, or with PATH only PATH/, without PATH in front (PATH
+# alone is redirected to PATH/). Every other address gets the decoy sign-in
+# page (gateway_decoy), and a sent form the page saying the sign-in failed.
+# Each of ROUTES ("PATH HOST:PORT" lines) goes to its app the same way, over
+# plain HTTP, ahead of the rest.
 gateway_routes() {
-  local sub="${4:-}"
+  local sub="${4:-}" r
+  while read -r r; do
+    [[ -z "$r" ]] && continue
+    printf '\tredir %s %s/ 308\n\thandle_path %s/* {\n' "${r%% *}" "${r%% *}" "${r%% *}"
+    printf '\t\treverse_proxy http://%s {\n\t\t\theader_up X-Forwarded-Prefix %s\n\t\t}\n\t}\n' "${r#* }" "${r%% *}"
+  done <<<"${5:-}"
+  if [[ -z "$sub" && -n "${5:-}" ]]; then
+    printf '\thandle {\n'
+    gateway_proxy "$1" "$2" "${3:-}" | sed 's/^/\t/'
+    printf '\t}\n'
+    return 0
+  fi
   if [[ -z "$sub" ]]; then
     gateway_proxy "$1" "$2" "${3:-}"
     return 0

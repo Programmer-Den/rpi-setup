@@ -30,6 +30,7 @@ are shown and it is taken down again.
 | `GATEWAY_EMAIL` | empty | Email address Let's Encrypt writes to before a certificate expires (Caddy renews on its own, so this only matters when that fails). No account is made. |
 | `GATEWAY_LAN_ADDRESS` | empty: the Pi's own address | The Pi's IPv4 address in the LAN, where the gateway answers too, with a certificate from Caddy's own CA; `no` turns it off. See "At home" below. |
 | `GATEWAY_PATH` | empty: the whole name | Serve the app only under this path, such as `/app`. See "Under a path" below. |
+| `GATEWAY_ROUTES` | empty: only the app above | More apps under paths of their own, as `PATH=http://HOST:PORT` separated by spaces, such as `/games=http://127.0.0.1:9002`. See "More apps under paths" below. |
 | `GATEWAY_IMAGE` | `caddy:2` | Docker image of Caddy. |
 
 ## What it installs and changes
@@ -98,6 +99,22 @@ nothing stands behind it. It loads nothing from elsewhere and runs no script.
   is not a password. Pick one that is not easy to guess if that matters.
 - Links others were given without the path stop working; send them again.
 
+## More apps under paths
+
+`GATEWAY_ROUTES=/games=http://127.0.0.1:9002` puts a second app at
+`https://GATEWAY_DOMAIN/games/` (and `/games` alone redirects there), on the
+LAN address too, next to the app above, which keeps the rest of the name (or
+`GATEWAY_PATH`). Several entries are separated by spaces.
+
+- These apps are reached over plain HTTP, without a pinned certificate: use it
+  for apps on the Pi itself (such as one from the `apps` task) or ones that
+  anyone in the LAN may see anyway, never for logins or private data.
+- As under `GATEWAY_PATH`, the app is asked without the path and told it in
+  `X-Forwarded-Prefix`, so it must work under a path (relative links).
+- Anyone who knows the address can open these apps; they are not behind a
+  password and do not get the decoy page.
+- The gateway does not check that they answer; a missing one gives a 502.
+
 ## At home
 
 Many routers cannot reach their own public address from inside the network
@@ -121,8 +138,8 @@ this.
   `pihole` task leaves 443 alone from then on. Another program on 443 stops
   the task.
 - Only HTTP/1.1 and HTTP/2: HTTP/3 would need UDP 443 open as well.
-- One app per Pi: everything on `GATEWAY_DOMAIN` (or under `GATEWAY_PATH`)
-  goes to it.
+- One app over pinned HTTPS per Pi: everything on `GATEWAY_DOMAIN` (or under
+  `GATEWAY_PATH`) outside `GATEWAY_ROUTES` goes to it.
 - A newer Caddy comes with `sudo bash update.sh`; a changed setting with a
   re-run of the task.
 - `check.sh` reports the container, port 443 and whether the app answers
