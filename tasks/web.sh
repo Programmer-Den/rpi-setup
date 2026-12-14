@@ -250,6 +250,18 @@ web_index_html() {
   button:hover, button:focus-visible { border-color: var(--accent); }
   button.go { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .6; cursor: default; }
+  .lock { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px;
+    color: var(--muted); font-size: .75rem; font-weight: 400; }
+  .howto { margin-top: 24px; padding: 14px 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  .howto summary { cursor: pointer; font-weight: 600; }
+  .howto h3 { font-size: 1rem; margin: 18px 0 6px; }
+  .howto p, .howto li { color: var(--muted); line-height: 1.5; }
+  .howto em { color: var(--text); font-style: normal; }
+  .howto code, .howto kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem;
+    color: var(--text); overflow-wrap: anywhere; }
+  .pwform { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .pwform input { font: inherit; font-size: .9rem; padding: 5px 10px; border-radius: 8px; min-width: 0; flex: 0 1 260px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); }
   @media (max-width: 640px) {
     .row.wake { grid-template-columns: minmax(0, 1fr); }
     .acts { justify-content: flex-start; }
@@ -327,6 +339,43 @@ web_index_html() {
     <p class="note">Wake sends a magic packet to the device, which turns it on if Wake-on-LAN is enabled in its
       BIOS or network settings. A green dot means it answers the Pi right now.</p>
     <div class="list" id="wake"></div>
+    <details class="howto">
+      <summary>How to turn on Wake-on-LAN on a computer</summary>
+      <p>Wake-on-LAN works over a network cable; Wi-Fi cards rarely wake. The computer has to be plugged in, and
+        its network card keeps a little power while it is off, asleep or hibernating.</p>
+      <h3>1. BIOS / UEFI</h3>
+      <p>Start the computer, open the setup (usually <kbd>Del</kbd>, <kbd>F2</kbd> or <kbd>F10</kbd>) and turn on
+        <em>Wake on LAN</em>; on some boards it is called <em>Power On By PCI-E</em>, <em>Resume by LAN</em> or
+        <em>Remote Wake Up</em>. Turn off <em>ErP</em> or <em>Deep Sleep</em>: they cut the power to the network
+        card when the computer is off.</p>
+      <h3>2a. Windows</h3>
+      <ol>
+        <li>Open <em>Device Manager</em>, then <em>Network adapters</em>, right-click the Ethernet adapter and choose
+          <em>Properties</em>.</li>
+        <li>On <em>Power Management</em>, tick <em>Allow this device to wake the computer</em> and <em>Only allow a
+          magic packet to wake the computer</em>.</li>
+        <li>On <em>Advanced</em>, set <em>Wake on Magic Packet</em> to <em>Enabled</em> (and <em>Shutdown Wake-On-Lan</em>
+          where the adapter has it).</li>
+        <li>To wake it from shut down, turn off fast startup: <em>Control Panel</em>, <em>Power Options</em>,
+          <em>Choose what the power buttons do</em>, untick <em>Turn on fast startup</em>.</li>
+        <li>Its MAC address: <code>ipconfig /all</code> shows it as <em>Physical Address</em>.</li>
+      </ol>
+      <h3>2b. Linux</h3>
+      <ol>
+        <li>Find the wired interface and its MAC address: <code>ip link</code> (e.g. <code>enp3s0</code>,
+          the address after <code>link/ether</code>).</li>
+        <li>Check it: <code>sudo ethtool enp3s0 | grep Wake-on</code>; <code>g</code> means magic packets wake it.</li>
+        <li>Turn it on now: <code>sudo ethtool -s enp3s0 wol g</code>.</li>
+        <li>Keep it after a restart. With NetworkManager (most desktops):
+          <code>nmcli connection modify "Wired connection 1" 802-3-ethernet.wake-on-lan magic</code>
+          (<code>nmcli connection show</code> lists the names). With systemd-networkd: a file
+          <code>/etc/systemd/network/50-wol.link</code> with <code>[Match]</code> <code>MACAddress=</code>your
+          address and <code>[Link]</code> <code>WakeOnLan=magic</code>.</li>
+      </ol>
+      <h3>3. Here</h3>
+      <p>Shut the computer down and press <em>Wake</em>. A device the Pi has not seen yet can be added with its MAC
+        address in the <code>WEB_WOL</code> setting.</p>
+    </details>
   </div>
   <noscript><p class="note">Turn on JavaScript to see the web pages on this Pi.</p></noscript>
   <footer>Set up by <a href="https://github.com/Programmer-Den/rpi-setup">rpi-setup</a>.
@@ -813,14 +862,61 @@ web_index_html() {
     fill('tsx-recent', recent, visitRow, 'No visits yet.');
   }
 
-  // The Wake tab, from wol.json: a Wake button per device and a Hide (or
-  // Show) button, which the wake helper behind /wol/ carries out.
-  var wakeData = { devices: [] }, showHidden = false, wakeMsg = {};
-  function wolPost(d, action, done) {
-    fetch('wol/' + d.mac + (action ? '/' + action : ''), { method: 'POST', headers: { 'X-Wake': '1' } })
+  // The Wake tab, from wol.json: per device a Wake button, a Password
+  // button and a Hide (or Show) button, which the wake helper behind /wol/
+  // carries out. A device with a password asks for it in a small form under
+  // its row; while a form is open the 30-second refresh leaves the list alone.
+  var wakeData = { devices: [] }, showHidden = false, wakeMsg = {}, wakeForm = null;
+  function wolPost(d, action, body, done) {
+    fetch('wol/' + d.mac + (action ? '/' + action : ''), {
+      method: 'POST', headers: { 'X-Wake': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
+    })
       .then(function (r) { return r.text().then(function (t) { if (!r.ok) throw new Error(t || r.status); }); })
       .then(done)
       .catch(function (e) { wakeMsg[d.mac] = 'failed: ' + e.message; renderWake(wakeData); });
+  }
+  function say(d, text) {
+    wakeMsg[d.mac] = text;
+    renderWake(wakeData);
+    setTimeout(function () { if (wakeMsg[d.mac] === text) { delete wakeMsg[d.mac]; renderWake(wakeData); } }, 60000);
+  }
+  function sendWake(d, password) {
+    wakeForm = null;
+    wolPost(d, '', { password: password || '' }, function () { say(d, 'sent'); });
+  }
+  function input(label) {
+    var i = el('input');
+    i.type = 'password';
+    i.placeholder = label;
+    i.setAttribute('aria-label', label);
+    i.autocomplete = 'off';
+    return i;
+  }
+  // The form of wakeForm ({mac, kind: 'wake' or 'password'}) for device d.
+  function wakeFormRow(d) {
+    var form = el('form', 'pwform'), fields = [];
+    if (wakeForm.kind === 'wake' || d.locked) fields.push(input(wakeForm.kind === 'wake' ? 'Password' : 'Current password'));
+    if (wakeForm.kind === 'password') fields.push(input(d.locked ? 'New password (empty: no password)' : 'New password'));
+    fields.forEach(function (f) { form.appendChild(f); });
+    var ok = el('button', 'go', wakeForm.kind === 'wake' ? 'Wake' : 'Save');
+    var cancel = el('button', '', 'Cancel');
+    cancel.type = 'button';
+    cancel.onclick = function () { wakeForm = null; renderWake(wakeData); };
+    form.appendChild(ok);
+    form.appendChild(cancel);
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      ok.disabled = true;
+      if (wakeForm.kind === 'wake') return sendWake(d, fields[0].value);
+      var newPw = fields[fields.length - 1].value;
+      wolPost(d, 'password', { password: d.locked ? fields[0].value : '', new: newPw }, function () {
+        wakeForm = null;
+        d.locked = !!newPw;
+        say(d, newPw ? 'password set' : 'password removed');
+      });
+    };
+    setTimeout(function () { fields[0].focus(); }, 0);
+    return form;
   }
   function renderWake(data) {
     wakeData = data;
@@ -837,31 +933,33 @@ web_index_html() {
       dot.title = d.awake ? 'answers the Pi' : 'not seen right now';
       name.appendChild(dot);
       name.appendChild(document.createTextNode(d.name));
+      if (d.locked) name.appendChild(el('span', 'lock', 'password'));
       row.appendChild(name);
-      row.appendChild(el('div', 'image', [d.description, d.ip, d.mac].filter(Boolean).join(' \u00b7 ')));
+      row.appendChild(el('div', 'image', [d.description, d.ip, d.mac].filter(Boolean).join(' · ')));
       var acts = el('div', 'acts');
       acts.appendChild(el('span', 'state', wakeMsg[d.mac] ||
         (d.awake ? 'on now' : d.seen ? 'seen ' + since(d.seen) + ' ago' : '')));
-      var wake = el('button', 'go', 'Wake');
-      wake.type = 'button';
-      wake.onclick = function () {
-        wake.disabled = true;
-        wolPost(d, '', function () {
-          wakeMsg[d.mac] = 'sent';
-          renderWake(wakeData);
-          setTimeout(function () { delete wakeMsg[d.mac]; renderWake(wakeData); }, 60000);
-        });
-      };
-      var hide = el('button', '', d.hidden ? 'Show' : 'Hide');
-      hide.type = 'button';
-      hide.title = d.hidden ? 'List it again' : 'Not a device to wake: move it to the hidden devices';
-      hide.onclick = function () {
-        hide.disabled = true;
-        wolPost(d, d.hidden ? 'show' : 'hide', function () { d.hidden = !d.hidden; renderWake(wakeData); });
-      };
-      acts.appendChild(wake);
-      acts.appendChild(hide);
+      function button(text, cls, title, click) {
+        var b = el('button', cls, text);
+        b.type = 'button';
+        b.title = title;
+        b.onclick = function () { b.disabled = true; click(); };
+        acts.appendChild(b);
+      }
+      button('Wake', 'go', d.locked ? 'Asks for the password first' : 'Send the magic packet', function () {
+        if (!d.locked) return sendWake(d);
+        wakeForm = { mac: d.mac, kind: 'wake' };
+        renderWake(wakeData);
+      });
+      button('Password', '', d.locked ? 'Change or remove the password' : 'Set a password that Wake asks for', function () {
+        wakeForm = { mac: d.mac, kind: 'password' };
+        renderWake(wakeData);
+      });
+      button(d.hidden ? 'Show' : 'Hide', '', d.hidden ? 'List it again' : 'Not a device to wake: move it to the hidden devices', function () {
+        wolPost(d, d.hidden ? 'show' : 'hide', {}, function () { d.hidden = !d.hidden; renderWake(wakeData); });
+      });
       row.appendChild(acts);
+      if (wakeForm && wakeForm.mac === d.mac) row.appendChild(wakeFormRow(d));
       box.appendChild(row);
     }, hiddenCount ? 'All devices are hidden.' : '');
   }
@@ -910,7 +1008,7 @@ web_index_html() {
     get('containers.json', renderContainers, function () { showTabLink('docker', false); });
     get('teamspeak.json', renderTeamspeak, function () { showTabLink('teamspeak', false); });
     get('updates.json', renderUpdates, function () { renderUpdates({}); });
-    get('wol.json', renderWake, function () { showTabLink('wake', false); });
+    get('wol.json', function (d) { if (wakeForm) wakeData = d; else renderWake(d); }, function () { showTabLink('wake', false); });
   }
 
   showTab();
@@ -988,6 +1086,7 @@ web_links_script() {
   printf 'WL_WOL_SCAN=%q\n' "$(web_wol_scan_on && echo yes || echo no)"
   printf 'WL_SEEN=%q\n' "$RPI_WEB_WOL_SEEN"
   printf 'WL_HIDDEN=%q\n' "$RPI_WEB_WOL_HIDDEN"
+  printf 'WL_PASSWORDS=%q\n' "$RPI_WEB_WOL_PASSWORDS"
   declare -f have container_dir task_in_container pihole_ftl pihole_web_ports write_if_changed \
     web_links_run_json web_links_run_known web_links_run_ports web_links_run_ip web_links_run_http \
     web_links_run_entry web_links_run_custom_parse web_links_run_custom web_links_run_list web_links_run_containers web_links_run_tasks web_links_run_teamspeak \
@@ -1283,8 +1382,10 @@ RPI_WEB_WOL_UNIT=rpi-setup-wol
 RPI_WEB_WOL_SOCK_DIR=/run/rpi-setup-wol
 RPI_WEB_WOL_SNIPPET=/etc/nginx/snippets/rpi-setup-wol.conf
 RPI_WEB_WOL_SEEN=/var/lib/rpi-setup/wol-seen.tsv
-# Devices hidden on the page; the wake helper keeps it (its StateDirectory).
+# Devices hidden on the page and password hashes; the wake helper keeps them
+# (its StateDirectory).
 RPI_WEB_WOL_HIDDEN=/var/lib/rpi-setup-wol/hidden
+RPI_WEB_WOL_PASSWORDS=/var/lib/rpi-setup-wol/passwords
 
 # True when the Wake tab is wanted: devices in WEB_WOL or WEB_WOL_SCAN=yes.
 web_wol_on() {
@@ -1362,10 +1463,11 @@ web_links_run_wol_seen() {
 # Print wol.json: the devices of WEB_WOL (WL_WOL) first, then, with
 # WL_WOL_SCAN=yes, every other device seen on the LAN in the last 90 days,
 # the most recently seen first. "awake" is true while it answers the Pi,
-# "hidden" while its MAC is in $WL_HIDDEN (the page's Hide button).
+# "hidden" while its MAC is in $WL_HIDDEN (the page's Hide button), "locked"
+# while it has a password in $WL_PASSWORDS.
 web_links_run_wol() {
   local sep="" mac name desc ip t seen awake_list=""
-  local -A named=() last_ip=() last_t=() last_name=() hidden=()
+  local -A named=() last_ip=() last_t=() last_name=() hidden=() locked=()
   if [[ "${WL_WOL_SCAN:-no}" == yes ]]; then
     awake_list=" $(web_links_run_wol_seen | tr '\n' ' ')"
   fi
@@ -1376,6 +1478,9 @@ web_links_run_wol() {
   fi
   if [[ -f "${WL_HIDDEN:-}" ]]; then
     while read -r mac; do hidden[$mac]=1; done <"$WL_HIDDEN"
+  fi
+  if [[ -f "${WL_PASSWORDS:-}" ]]; then
+    while IFS=$'\t' read -r mac _; do locked[$mac]=1; done <"$WL_PASSWORDS"
   fi
   printf '{"devices":[\n'
   while IFS=$'\t' read -r mac name desc; do
@@ -1393,15 +1498,16 @@ web_links_run_wol() {
 }
 
 # One device of wol.json: MAC $1, name $2, description $3, named $4 (yes/no).
-# Uses the caller's sep, last_ip, last_t, hidden and awake_list.
+# Uses the caller's sep, last_ip, last_t, hidden, locked and awake_list.
 web_links_run_wol_entry() {
   local mac="$1" seen="" awake=false
   [[ -z "${last_t[$mac]:-}" ]] || seen="$(date -u -d "@${last_t[$mac]}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || seen=""
   [[ "$awake_list" != *" $mac "* ]] || awake=true
-  printf '%s{"mac":"%s","name":%s,"description":%s,"ip":%s,"seen":%s,"awake":%s,"named":%s,"hidden":%s}' "$sep" "$mac" \
+  printf '%s{"mac":"%s","name":%s,"description":%s,"ip":%s,"seen":%s,"awake":%s,"named":%s,"hidden":%s,"locked":%s}' "$sep" "$mac" \
     "$(web_links_run_json "$2")" "$(web_links_run_json "$3")" "$(web_links_run_json "${last_ip[$mac]:-}")" \
     "$(web_links_run_json "$seen")" "$awake" "$([[ "$4" == yes ]] && echo true || echo false)" \
-    "$([[ -n "${hidden[$mac]:-}" ]] && echo true || echo false)"
+    "$([[ -n "${hidden[$mac]:-}" ]] && echo true || echo false)" \
+    "$([[ -n "${locked[$mac]:-}" ]] && echo true || echo false)"
   sep=$',\n'
 }
 
@@ -1481,22 +1587,32 @@ web_wol_install() {
   systemctl enable --now "$RPI_WEB_WOL_UNIT.service"
 }
 
-# The wake helper (python3), for requests with the header "X-Wake: 1" (which
-# a page on another site cannot send without asking first): POST /wol/<mac>
-# sends the magic packet to the LAN broadcast address, port 9;
-# POST /wol/<mac>/hide and /wol/<mac>/show change the hidden list in
-# $STATE_DIRECTORY.
+# The wake helper (python3), for POST requests with the header "X-Wake: 1"
+# (which a page on another site cannot send without asking first) and an
+# optional JSON body:
+#   /wol/<mac>           sends the magic packet to the LAN broadcast address,
+#                        port 9; {"password": ...} for a device that has one
+#   /wol/<mac>/password  {"password": current, "new": new} sets, changes or,
+#                        with an empty "new", removes the device's password
+#   /wol/<mac>/hide|show changes the hidden list
+# Hidden list and password hashes (PBKDF2) live in $STATE_DIRECTORY.
+# "rpi-setup-wol clear-passwords" (as root) removes every password.
 web_wol_script() {
   cat <<'EOS'
 #!/usr/bin/env python3
 # Written by rpi-setup (tasks/web.sh): the Wake-on-LAN buttons of the start
 # page. Re-run "sudo bash setup.sh web" instead of editing this file.
-import json, os, re, socket, socketserver, sys
+# "sudo rpi-setup-wol clear-passwords" removes the password of every device.
+import hashlib, hmac, json, os, re, socket, socketserver, sys, threading, time
 from http.server import BaseHTTPRequestHandler
 
-SOCK, LIST = sys.argv[1], sys.argv[2]
-HIDDEN = os.path.join(os.environ.get('STATE_DIRECTORY', '/var/lib/rpi-setup-wol'), 'hidden')
+STATE = os.environ.get('STATE_DIRECTORY', '/var/lib/rpi-setup-wol')
+HIDDEN = os.path.join(STATE, 'hidden')
+PASSWORDS = os.path.join(STATE, 'passwords')
 MAC = re.compile(r'([0-9a-f]{2}:){5}[0-9a-f]{2}')
+ROUNDS = 200000
+SLOW = threading.Lock()  # wrong passwords wait their turn, 2 s each
+SAVE = threading.Lock()
 
 
 def known(mac):
@@ -1514,19 +1630,40 @@ def wake(mac):
         s.sendto(packet, ('255.255.255.255', 9))
 
 
-def hidden():
+def read_lines(path):
+    """Lines "mac" or "mac<TAB>value" of a state file, as a dict."""
+    out = {}
     try:
-        with open(HIDDEN, encoding='utf-8') as f:
-            return set(line.strip() for line in f if MAC.fullmatch(line.strip()))
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                mac, _, value = line.rstrip('\n').partition('\t')
+                if MAC.fullmatch(mac):
+                    out[mac] = value
     except OSError:
-        return set()
+        pass
+    return out
 
 
-def set_hidden(macs):
-    tmp = HIDDEN + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        f.writelines(m + '\n' for m in sorted(macs))
-    os.replace(tmp, HIDDEN)
+def write_lines(path, items):
+    tmp = path + '.tmp'
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
+        f.writelines(m + ('\t' + v if v else '') + '\n' for m, v in sorted(items.items()))
+    os.replace(tmp, path)
+
+
+def hash_password(password):
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, ROUNDS)
+    return 'pbkdf2-sha256$%d$%s$%s' % (ROUNDS, salt.hex(), digest.hex())
+
+
+def check_password(password, stored):
+    try:
+        _, rounds, salt, digest = stored.split('$')
+        got = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), int(rounds))
+    except ValueError:
+        return False
+    return hmac.compare_digest(got.hex(), digest)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1541,26 +1678,75 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def body(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            return None
+        if length > 4096:
+            return None
+        try:
+            data = json.loads(self.rfile.read(length) or b'{}')
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        return {k: v if isinstance(v, str) else '' for k, v in data.items()}
+
+    def password_ok(self, mac, data):
+        stored = read_lines(PASSWORDS).get(mac)
+        if not stored or check_password(data.get('password', ''), stored):
+            return True
+        with SLOW:
+            time.sleep(2)
+        self.log_message('wrong password for %s', mac)
+        return False
+
     def do_POST(self):
         parts = self.path.split('?')[0].strip('/').split('/') + ['']
         mac, action = parts[1].lower(), parts[2]
         if self.headers.get('X-Wake') != '1':
             return self.reply(403, 'missing X-Wake header')
-        if parts[0] != 'wol' or len(parts) > 4 or action not in ('', 'hide', 'show'):
+        if parts[0] != 'wol' or len(parts) > 4 or action not in ('', 'hide', 'show', 'password'):
             return self.reply(404, 'no such action')
-        macs = hidden()
-        if not MAC.fullmatch(mac) or not (known(mac) or (action == 'show' and mac in macs)):
+        data = self.body()
+        if data is None:
+            return self.reply(400, 'the body must be a small JSON object')
+        hidden = read_lines(HIDDEN)
+        if not MAC.fullmatch(mac) or not (known(mac) or (action == 'show' and mac in hidden)):
             return self.reply(404, 'not a device of the start page')
-        if action:
-            try:
-                set_hidden(macs | {mac} if action == 'hide' else macs - {mac})
-            except OSError as e:
-                return self.reply(500, 'could not save: %s' % e)
-            return self.reply(200, action)
+        try:
+            if action in ('hide', 'show'):
+                with SAVE:
+                    hidden = read_lines(HIDDEN)
+                    if action == 'hide':
+                        hidden[mac] = ''
+                    else:
+                        hidden.pop(mac, None)
+                    write_lines(HIDDEN, hidden)
+                return self.reply(200, action)
+            if not self.password_ok(mac, data):
+                return self.reply(403, 'wrong password')
+            if action == 'password':
+                new = data.get('new', '')
+                if new and not 4 <= len(new) <= 200:
+                    return self.reply(400, 'the password needs 4 to 200 characters')
+                with SAVE:
+                    passwords = read_lines(PASSWORDS)
+                    if new:
+                        passwords[mac] = hash_password(new)
+                    else:
+                        passwords.pop(mac, None)
+                    write_lines(PASSWORDS, passwords)
+                self.log_message('password %s for %s', 'set' if new else 'removed', mac)
+                return self.reply(200, 'password set' if new else 'password removed')
+        except OSError as e:
+            return self.reply(500, 'could not save: %s' % e)
         try:
             wake(mac)
         except OSError as e:
             return self.reply(500, 'could not send the packet: %s' % e)
+        self.log_message('woke %s', mac)
         self.reply(200, 'sent')
 
 
@@ -1568,6 +1754,13 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
+if sys.argv[1:] == ['clear-passwords']:
+    count = len(read_lines(PASSWORDS))
+    if os.path.exists(PASSWORDS):
+        os.remove(PASSWORDS)
+    print('Removed the password of %d device(s); every device can be woken without one again.' % count)
+    sys.exit(0)
+SOCK, LIST = sys.argv[1], sys.argv[2]
 if os.path.exists(SOCK):
     os.unlink(SOCK)
 server = Server(SOCK, Handler)

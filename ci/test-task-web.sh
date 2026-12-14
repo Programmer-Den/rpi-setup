@@ -384,21 +384,22 @@ chmod +x "$bin/ip" "$bin/getent"
 printf '%s\t%s\t%s\t%s\n' 99:99:99:99:99:99 192.168.0.99 1000 old \
   22:22:22:22:22:22 192.168.0.22 "$(( $(date +%s) - 86400 ))" robins-pc >"$TMP/wol-seen.tsv"
 echo 02:00:00:00:00:40 >"$TMP/wol-hidden"
+printf "aa:bb:cc:dd:ee:0f\tpbkdf2-sha256\$1\$00\$00\n" >"$TMP/wol-passwords"
 WEB_WOL="Alex-PC | aa:bb:cc:dd:ee:0f | Gaming PC" WEB_WOL_SCAN=yes \
-  RPI_WEB_WOL_SEEN="$TMP/wol-seen.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" \
+  RPI_WEB_WOL_SEEN="$TMP/wol-seen.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" RPI_WEB_WOL_PASSWORDS="$TMP/wol-passwords" \
   web_links_script "$TMP/html/services.json" >"$TMP/web-links"
 run_links
 if command -v python3 >/dev/null 2>&1; then
   wol="$(python3 -c '
 import json, sys
 for d in json.load(open(sys.argv[1]))["devices"]:
-    print("%s|%s|%s|%s|%s|%s|%s|%s" % (d["mac"], d["name"], d["description"], d["ip"], bool(d["seen"]), d["awake"], d["named"], d["hidden"]))
+    print("%s|%s|%s|%s|%s|%s|%s|%s|%s" % (d["mac"], d["name"], d["description"], d["ip"], bool(d["seen"]), d["awake"], d["named"], d["hidden"], d["locked"]))
 ' "$TMP/html/wol.json" 2>&1)" || wol="not JSON: $wol"
-  assert_eq "wol.json: WEB_WOL first, then the seen devices, newest first, hidden marked, old ones dropped" \
-'aa:bb:cc:dd:ee:0f|Alex-PC|Gaming PC|192.168.0.30|True|False|True|False
-02:00:00:00:00:40|kims-tv||192.168.0.40|True|True|False|True
-0c:0c:0c:0c:0c:01|192.168.0.1||192.168.0.1|True|True|False|False
-22:22:22:22:22:22|robins-pc||192.168.0.22|True|False|False|False' "$wol"
+  assert_eq "wol.json: WEB_WOL first, then the seen devices, newest first, hidden and locked marked, old ones dropped" \
+'aa:bb:cc:dd:ee:0f|Alex-PC|Gaming PC|192.168.0.30|True|False|True|False|True
+02:00:00:00:00:40|kims-tv||192.168.0.40|True|True|False|True|False
+0c:0c:0c:0c:0c:01|192.168.0.1||192.168.0.1|True|True|False|False|False
+22:22:22:22:22:22|robins-pc||192.168.0.22|True|False|False|False|False' "$wol"
 else
   skip "wol.json: python3 not installed"
 fi
@@ -413,13 +414,14 @@ cp "$TMP/ip.saved" "$bin/ip"
 # The wake helper, on a socket of its own; the magic packet goes to a stub.
 if command -v python3 >/dev/null 2>&1 && curl --help all 2>/dev/null | grep -q unix-socket; then
   install -d "$TMP/wol-state"
-  printf '{"devices":[{"mac":"aa:bb:cc:dd:ee:0f"}]}\n' >"$TMP/wol.json"
+  printf '{"devices":[{"mac":"aa:bb:cc:dd:ee:0f"},{"mac":"02:00:00:00:00:41"}]}\n' >"$TMP/wol.json"
   web_wol_script >"$TMP/wol.py"
   sed -i 's/^def wake(mac):/def wake(mac):\n    open(os.environ["WOL_SENT"], "a").write(mac + "\\n")\n    return\n\ndef unused(mac):/' "$TMP/wol.py"
   WOL_SENT="$TMP/wol-sent" STATE_DIRECTORY="$TMP/wol-state" python3 "$TMP/wol.py" "$TMP/wol.sock" "$TMP/wol.json" 2>"$TMP/wol.log" &
   wolpid=$!
   for _ in $(seq 50); do [[ -S "$TMP/wol.sock" ]] && break; sleep 0.1; done
   wolreq() { curl -s -o /dev/null -w '%{http_code}' --unix-socket "$TMP/wol.sock" -X POST "$@"; }
+  wolpw() { wolreq -H 'X-Wake: 1' -d "$2" "http://x/wol/02:00:00:00:00:41$1"; }
   assert_eq "helper: wakes a device of wol.json" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f)"
   assert_eq "helper: ... sending its packet" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-sent" 2>/dev/null)"
   assert_eq "helper: not without the X-Wake header" 403 "$(wolreq http://x/wol/aa:bb:cc:dd:ee:0f)"
@@ -430,6 +432,24 @@ if command -v python3 >/dev/null 2>&1 && curl --help all 2>/dev/null | grep -q u
   assert_eq "helper: shows it again" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/show)"
   assert_eq "helper: ... emptying the list" "" "$(cat "$TMP/wol-state/hidden" 2>/dev/null)"
   assert_eq "helper: the socket is open to nginx's user" 666 "$(stat -c %a "$TMP/wol.sock")"
+  assert_eq "password: a device without one wakes without one" 200 "$(wolpw '' '{}')"
+  assert_eq "password: the first one is set without a current one" 200 "$(wolpw /password '{"new":"s3cret"}')"
+  assert_contains "password: ... stored as a hash, not in plain text" "pbkdf2-sha256\$" "$(cat "$TMP/wol-state/passwords")"
+  assert_lacks "password: ... (no s3cret in the file)" "s3cret" "$(cat "$TMP/wol-state/passwords")"
+  assert_eq "password: ... readable only by the helper" 600 "$(stat -c %a "$TMP/wol-state/passwords")"
+  assert_eq "password: now Wake needs it" 403 "$(wolpw '' '{}')"
+  assert_eq "password: ... and refuses a wrong one" 403 "$(wolpw '' '{"password":"nope"}')"
+  assert_eq "password: ... and takes the right one" 200 "$(wolpw '' '{"password":"s3cret"}')"
+  assert_eq "password: it cannot be changed without the current one" 403 "$(wolpw /password '{"new":"other"}')"
+  assert_eq "password: a new one needs 4 characters" 400 "$(wolpw /password '{"password":"s3cret","new":"abc"}')"
+  assert_eq "password: other devices stay open" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f)"
+  assert_eq "password: a body that is not a JSON object is refused" 400 "$(wolpw '' '[1]')"
+  assert_eq "password: removed with the current one and an empty new one" 200 "$(wolpw /password '{"password":"s3cret","new":""}')"
+  assert_eq "password: ... then Wake is open again" 200 "$(wolpw '' '{}')"
+  wolpw /password '{"new":"s3cret"}' >/dev/null
+  out="$(STATE_DIRECTORY="$TMP/wol-state" python3 "$TMP/wol.py" clear-passwords)"
+  assert_contains "password: clear-passwords removes every password" "1 device" "$out"
+  assert_eq "password: ... so Wake is open again" 200 "$(wolpw '' '{}')"
   kill "$wolpid" 2>/dev/null || true
   wait "$wolpid" 2>/dev/null || true
 else

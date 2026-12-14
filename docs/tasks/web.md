@@ -50,7 +50,8 @@ sudo bash setup.sh web
   `include /etc/nginx/snippets/rpi-setup-wol.conf;` line; the container's
   site includes `/opt/web/conf/wol.inc`. The timer writes `wol.json` and
   remembers seen devices in `/var/lib/rpi-setup/wol-seen.tsv`; hidden devices
-  are kept in `/var/lib/rpi-setup-wol/hidden`. `python3` is installed if it is
+  and password hashes are kept in `/var/lib/rpi-setup-wol/` (`hidden`,
+  `passwords`). `python3` is installed if it is
   missing.
 
 ## Reach it
@@ -231,12 +232,22 @@ rarely wake).
   devices (**Show hidden devices** at the top lists them again, each with a
   **Show** button).
 - A green dot means the device answers the Pi right now.
-- Only devices on the tab can be woken or hidden: the helper reads
-  `wol.json` and refuses any other MAC address, and accepts only `POST`
-  requests with an `X-Wake: 1` header, so a page on another site cannot
-  press the buttons. Like the rest of the start page there is no password:
-  anyone who can open the page can wake and hide devices, so keep the port
-  for the LAN (the `firewall` task does).
+- **Password** gives a device a password (4 to 200 characters) that **Wake**
+  then asks for. Every device is open until a password is set; changing or
+  removing it (leave the new one empty) needs the current one. The helper
+  stores only a salted PBKDF2 hash, and makes a wrong password wait 2 s.
+  `sudo rpi-setup-wol clear-passwords` removes every password at once (for
+  a forgotten password, or one somebody else set on an open device).
+- **How to turn on Wake-on-LAN on a computer**, at the bottom of the tab,
+  has the steps for the BIOS/UEFI, Windows (Device Manager, fast startup)
+  and Linux (`ethtool`, NetworkManager, systemd-networkd).
+- Only devices on the tab can be woken, hidden or get a password: the
+  helper reads `wol.json` and refuses any other MAC address, and accepts
+  only `POST` requests with an `X-Wake: 1` header, so a page on another site
+  cannot press the buttons. The start page itself has no login: anyone who
+  can open it can wake a device without a password, hide devices and set a
+  password on an open device, so keep the port for the LAN (the `firewall`
+  task does).
 
 ## Run it in Docker
 
