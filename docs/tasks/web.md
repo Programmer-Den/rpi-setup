@@ -18,6 +18,8 @@ sudo bash setup.sh web
 | `WEB_IMAGE` | `nginx:stable-alpine` | Docker image for `WEB_DOCKER=yes`. |
 | `WEB_UPDATES` | `yes` | `yes` looks for updates every 6 hours and lists them on the start page ([below](#updates)); `no` turns the check off and removes it. |
 | `WEB_LINKS` | none | Cards for web pages on other devices in the network, under **On the network** on the start page ([below](#other-devices)). |
+| `WEB_WOL` | none | Devices for the **Wake** tab (Wake-on-LAN), as `name \| MAC address \| description` entries separated by `;`, listed first ([below](#wake-on-lan)). |
+| `WEB_WOL_SCAN` | `yes` | `yes` also lists every other device the Pi has seen on the network in the last 90 days on the **Wake** tab; `no` lists only `WEB_WOL`. With both off there is no Wake tab and no wake helper. |
 
 ## What it installs and changes
 
@@ -41,6 +43,15 @@ sudo bash setup.sh web
   the task installed it, so it does not get in the way of other tasks' package
   installs) and then every 6 hours, writing `updates.json` next to the start
   page ([below](#updates)). `update.sh` also starts it when it is done.
+- With `WEB_WOL` set or `WEB_WOL_SCAN=yes`: the wake helper
+  `/usr/local/sbin/rpi-setup-wol` (Python) and its `rpi-setup-wol.service`,
+  listening on the socket `/run/rpi-setup-wol/http.sock`; nginx hands
+  `POST /wol/...` to it. For the native nginx the default site gets one
+  `include /etc/nginx/snippets/rpi-setup-wol.conf;` line; the container's
+  site includes `/opt/web/conf/wol.inc`. The timer writes `wol.json` and
+  remembers seen devices in `/var/lib/rpi-setup/wol-seen.tsv`; hidden devices
+  are kept in `/var/lib/rpi-setup-wol/hidden`. `python3` is installed if it is
+  missing.
 
 ## Reach it
 
@@ -51,10 +62,11 @@ browser shows for the Pi. The task prints the address.
 
 The page follows the light or dark setting of your browser or system on its
 own. Under the title it shows the Pi's host name and LAN IP address (the
-address of its default route). It has up to three tabs: **Overview**,
-**Docker** (`#docker`, while there are containers) and **TeamSpeak**
-(`#teamspeak`, while there is TeamSpeak data); the tab bar only shows when
-there is more than the overview.
+address of its default route). It has up to four tabs: **Overview**,
+**Docker** (`#docker`, while there are containers), **TeamSpeak**
+(`#teamspeak`, while there is TeamSpeak data) and **Wake** (`#wake`, while
+there are devices to wake); the tab bar only shows when there is more than
+the overview.
 
 The overview shows one card per web page on the Pi, with a green dot when it
 answers and a red one when it does not, and links each one on the address you
@@ -191,6 +203,40 @@ The timer copies the logger's summary to `teamspeak.json`; when the logger is
 off or has not written it for 10 minutes the file is removed and the tab is
 hidden. How the logging works:
 [teamspeak usage](teamspeak.md#who-is-online-and-when).
+
+### Wake-on-LAN
+
+The **Wake** tab has a **Wake** button for each device, which sends it a
+Wake-on-LAN magic packet (to the LAN broadcast address, UDP port 9). The
+device turns on if Wake-on-LAN is enabled in its BIOS/UEFI and network card
+settings, and it has to be wired to the same network as the Pi (Wi-Fi cards
+rarely wake).
+
+- `WEB_WOL` lists your own devices first, by name, MAC address and an
+  optional description:
+
+  ```bash
+  WEB_WOL="Alex-PC | aa:bb:cc:dd:ee:ff | Gaming PC; NAS | 11-22-33-44-55-66"
+  ```
+
+  The MAC can be written with `:` or `-`; `;` and `|` cannot be part of a name
+  or description; at most 50 devices. A bad entry stops the task before it
+  changes anything.
+- With `WEB_WOL_SCAN=yes` (the default) every other device the Pi has seen on
+  its network in the last 90 days is listed below them, the most recent
+  first, named by its host name when Pi-hole or the router knows it, else by
+  its IP address. The Pi learns a device from its neighbor table, so a device
+  shows up after it was on once, and stays listed while it is off. Phones,
+  TVs and the router show up too: **Hide** moves a device to the hidden
+  devices (**Show hidden devices** at the top lists them again, each with a
+  **Show** button).
+- A green dot means the device answers the Pi right now.
+- Only devices on the tab can be woken or hidden: the helper reads
+  `wol.json` and refuses any other MAC address, and accepts only `POST`
+  requests with an `X-Wake: 1` header, so a page on another site cannot
+  press the buttons. Like the rest of the start page there is no password:
+  anyone who can open the page can wake and hide devices, so keep the port
+  for the LAN (the `firewall` task does).
 
 ## Run it in Docker
 
