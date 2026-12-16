@@ -7,12 +7,14 @@ set -euo pipefail
 TASKS+=("web|nginx with a start page on port 80 linking the web pages on this Pi")
 
 run_web() {
-  : "${WEB_TITLE:=Raspberry Pi}" "${WEB_DOCKER:=no}" "${WEB_UPDATES:=yes}"
+  : "${WEB_TITLE:=Raspberry Pi}" "${WEB_DOCKER:=no}" "${WEB_UPDATES:=yes}" "${WEB_WOL_SCAN:=yes}"
   [[ -z "${WEB_PORT:-}" ]] || require_port WEB_PORT
   setting_on WEB_UPDATES || :  # dies unless yes or no
+  setting_on WEB_WOL_SCAN || :
   [[ "$WEB_TITLE" != *[\<\>\&]* ]] || die "WEB_TITLE cannot contain <, > or & (got '$WEB_TITLE')"
   local err
   err="$(web_links_run_custom_parse "${WEB_LINKS:-}" 2>&1 >/dev/null)" || die "WEB_LINKS: $err"
+  err="$(web_links_run_wol_parse "${WEB_WOL:-}" 2>&1 >/dev/null)" || die "WEB_WOL: $err"
   if setting_on WEB_DOCKER; then run_web_container; return; fi
   container_leave web
   local site=/etc/nginx/sites-available/default owner want cur
@@ -62,8 +64,10 @@ run_web() {
   fi
 
   web_index_page /var/www/html/index.html
+  web_wol_install /var/www/html
   web_links_install /var/www/html
   web_updates_install /var/www/html
+  web_wol_nginx_native "$site"
 
   nginx -t -q || die "nginx configuration test failed; check $site"
   systemctl enable --now nginx
@@ -237,6 +241,31 @@ web_index_html() {
     background: var(--text); color: var(--bg); font-size: .85rem; white-space: nowrap;
     transform: translate(-50%, -100%);
   }
+  .row.wake { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; }
+  .row.wake.hidden { opacity: .6; }
+  .acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  .acts .state { margin-right: 4px; }
+  button { font: inherit; font-size: .9rem; padding: 5px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  button:hover, button:focus-visible { border-color: var(--accent); }
+  button.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .6; cursor: default; }
+  .lock { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px;
+    color: var(--muted); font-size: .75rem; font-weight: 400; }
+  .howto { margin-top: 24px; padding: 14px 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  .howto summary { cursor: pointer; font-weight: 600; }
+  .howto h3 { font-size: 1rem; margin: 18px 0 6px; }
+  .howto p, .howto li { color: var(--muted); line-height: 1.5; }
+  .howto em { color: var(--text); font-style: normal; }
+  .howto code, .howto kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem;
+    color: var(--text); overflow-wrap: anywhere; }
+  .pwform { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .pwform input { font: inherit; font-size: .9rem; padding: 5px 10px; border-radius: 8px; min-width: 0; flex: 0 1 260px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  @media (max-width: 640px) {
+    .row.wake { grid-template-columns: minmax(0, 1fr); }
+    .acts { justify-content: flex-start; }
+  }
   footer { margin-top: 48px; color: var(--muted); font-size: .85rem; }
   footer a { color: inherit; }
 </style>
@@ -249,6 +278,7 @@ web_index_html() {
     <a href="#" id="tab-overview">Overview</a>
     <a href="#docker" id="tab-docker" hidden>Docker</a>
     <a href="#teamspeak" id="tab-teamspeak" hidden>TeamSpeak</a>
+    <a href="#wake" id="tab-wake" hidden>Wake</a>
   </nav>
   <div id="page-overview">
     <div class="grid" id="services"></div>
@@ -303,6 +333,49 @@ web_index_html() {
     </section>
     <h2>Last visits</h2>
     <div class="list" id="tsx-recent"></div>
+  </div>
+  <div id="page-wake" hidden>
+    <div class="head"><h2>Wake-on-LAN</h2><a href="#wake" id="wake-toggle" hidden></a></div>
+    <p class="note">Wake sends a magic packet to the device, which turns it on if Wake-on-LAN is enabled in its
+      BIOS or network settings. A green dot means it answers the Pi right now.</p>
+    <div class="list" id="wake"></div>
+    <details class="howto">
+      <summary>How to turn on Wake-on-LAN on a computer</summary>
+      <p>Wake-on-LAN works over a network cable; Wi-Fi cards rarely wake. The computer has to be plugged in, and
+        its network card keeps a little power while it is off, asleep or hibernating.</p>
+      <h3>1. BIOS / UEFI</h3>
+      <p>Start the computer, open the setup (usually <kbd>Del</kbd>, <kbd>F2</kbd> or <kbd>F10</kbd>) and turn on
+        <em>Wake on LAN</em>; on some boards it is called <em>Power On By PCI-E</em>, <em>Resume by LAN</em> or
+        <em>Remote Wake Up</em>. Turn off <em>ErP</em> or <em>Deep Sleep</em>: they cut the power to the network
+        card when the computer is off.</p>
+      <h3>2a. Windows</h3>
+      <ol>
+        <li>Open <em>Device Manager</em>, then <em>Network adapters</em>, right-click the Ethernet adapter and choose
+          <em>Properties</em>.</li>
+        <li>On <em>Power Management</em>, tick <em>Allow this device to wake the computer</em> and <em>Only allow a
+          magic packet to wake the computer</em>.</li>
+        <li>On <em>Advanced</em>, set <em>Wake on Magic Packet</em> to <em>Enabled</em> (and <em>Shutdown Wake-On-Lan</em>
+          where the adapter has it).</li>
+        <li>To wake it from shut down, turn off fast startup: <em>Control Panel</em>, <em>Power Options</em>,
+          <em>Choose what the power buttons do</em>, untick <em>Turn on fast startup</em>.</li>
+        <li>Its MAC address: <code>ipconfig /all</code> shows it as <em>Physical Address</em>.</li>
+      </ol>
+      <h3>2b. Linux</h3>
+      <ol>
+        <li>Find the wired interface and its MAC address: <code>ip link</code> (e.g. <code>enp3s0</code>,
+          the address after <code>link/ether</code>).</li>
+        <li>Check it: <code>sudo ethtool enp3s0 | grep Wake-on</code>; <code>g</code> means magic packets wake it.</li>
+        <li>Turn it on now: <code>sudo ethtool -s enp3s0 wol g</code>.</li>
+        <li>Keep it after a restart. With NetworkManager (most desktops):
+          <code>nmcli connection modify "Wired connection 1" 802-3-ethernet.wake-on-lan magic</code>
+          (<code>nmcli connection show</code> lists the names). With systemd-networkd: a file
+          <code>/etc/systemd/network/50-wol.link</code> with <code>[Match]</code> <code>MACAddress=</code>your
+          address and <code>[Link]</code> <code>WakeOnLan=magic</code>.</li>
+      </ol>
+      <h3>3. Here</h3>
+      <p>Shut the computer down and press <em>Wake</em>. A device the Pi has not seen yet can be added with its MAC
+        address in the <code>WEB_WOL</code> setting.</p>
+    </details>
   </div>
   <noscript><p class="note">Turn on JavaScript to see the web pages on this Pi.</p></noscript>
   <footer>Set up by <a href="https://github.com/Programmer-Den/rpi-setup">rpi-setup</a>.
@@ -789,11 +862,119 @@ web_index_html() {
     fill('tsx-recent', recent, visitRow, 'No visits yet.');
   }
 
+  // The Wake tab, from wol.json: per device a Wake button, a Password
+  // button and a Hide (or Show) button, which the wake helper behind /wol/
+  // carries out. A device with a password asks for it in a small form under
+  // its row; while a form is open the 30-second refresh leaves the list alone.
+  var wakeData = { devices: [] }, showHidden = false, wakeMsg = {}, wakeForm = null;
+  function wolPost(d, action, body, done) {
+    fetch('wol/' + d.mac + (action ? '/' + action : ''), {
+      method: 'POST', headers: { 'X-Wake': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
+    })
+      .then(function (r) { return r.text().then(function (t) { if (!r.ok) throw new Error(t || r.status); }); })
+      .then(done)
+      .catch(function (e) { wakeMsg[d.mac] = 'failed: ' + e.message; renderWake(wakeData); });
+  }
+  function say(d, text) {
+    wakeMsg[d.mac] = text;
+    renderWake(wakeData);
+    setTimeout(function () { if (wakeMsg[d.mac] === text) { delete wakeMsg[d.mac]; renderWake(wakeData); } }, 60000);
+  }
+  function sendWake(d, password) {
+    wakeForm = null;
+    wolPost(d, '', { password: password || '' }, function () { say(d, 'sent'); });
+  }
+  function input(label) {
+    var i = el('input');
+    i.type = 'password';
+    i.placeholder = label;
+    i.setAttribute('aria-label', label);
+    i.autocomplete = 'off';
+    return i;
+  }
+  // The form of wakeForm ({mac, kind: 'wake' or 'password'}) for device d.
+  function wakeFormRow(d) {
+    var form = el('form', 'pwform'), fields = [];
+    if (wakeForm.kind === 'wake' || d.locked) fields.push(input(wakeForm.kind === 'wake' ? 'Password' : 'Current password'));
+    if (wakeForm.kind === 'password') fields.push(input(d.locked ? 'New password (empty: no password)' : 'New password'));
+    fields.forEach(function (f) { form.appendChild(f); });
+    var ok = el('button', 'go', wakeForm.kind === 'wake' ? 'Wake' : 'Save');
+    var cancel = el('button', '', 'Cancel');
+    cancel.type = 'button';
+    cancel.onclick = function () { wakeForm = null; renderWake(wakeData); };
+    form.appendChild(ok);
+    form.appendChild(cancel);
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      ok.disabled = true;
+      if (wakeForm.kind === 'wake') return sendWake(d, fields[0].value);
+      var newPw = fields[fields.length - 1].value;
+      wolPost(d, 'password', { password: d.locked ? fields[0].value : '', new: newPw }, function () {
+        wakeForm = null;
+        d.locked = !!newPw;
+        say(d, newPw ? 'password set' : 'password removed');
+      });
+    };
+    setTimeout(function () { fields[0].focus(); }, 0);
+    return form;
+  }
+  function renderWake(data) {
+    wakeData = data;
+    var list = Array.isArray(data.devices) ? data.devices : [];
+    var hiddenCount = list.filter(function (d) { return d.hidden; }).length;
+    showTabLink('wake', list.length > 0);
+    var toggle = document.getElementById('wake-toggle');
+    toggle.hidden = !hiddenCount;
+    toggle.textContent = showHidden ? 'Leave out hidden devices' : 'Show hidden devices (' + hiddenCount + ')';
+    fill('wake', list.filter(function (d) { return showHidden || !d.hidden; }), function (box, d) {
+      var row = el('div', 'row wake' + (d.hidden ? ' hidden' : ''));
+      var name = el('div', 'name');
+      var dot = el('span', 'dot' + (d.awake ? ' up' : ''));
+      dot.title = d.awake ? 'answers the Pi' : 'not seen right now';
+      name.appendChild(dot);
+      name.appendChild(document.createTextNode(d.name));
+      if (d.locked) name.appendChild(el('span', 'lock', 'password'));
+      row.appendChild(name);
+      row.appendChild(el('div', 'image', [d.description, d.ip, d.mac].filter(Boolean).join(' · ')));
+      var acts = el('div', 'acts');
+      acts.appendChild(el('span', 'state', wakeMsg[d.mac] ||
+        (d.awake ? 'on now' : d.seen ? 'seen ' + since(d.seen) + ' ago' : '')));
+      function button(text, cls, title, click) {
+        var b = el('button', cls, text);
+        b.type = 'button';
+        b.title = title;
+        b.onclick = function () { b.disabled = true; click(); };
+        acts.appendChild(b);
+      }
+      button('Wake', 'go', d.locked ? 'Asks for the password first' : 'Send the magic packet', function () {
+        if (!d.locked) return sendWake(d);
+        wakeForm = { mac: d.mac, kind: 'wake' };
+        renderWake(wakeData);
+      });
+      button('Password', '', d.locked ? 'Change or remove the password' : 'Set a password that Wake asks for', function () {
+        wakeForm = { mac: d.mac, kind: 'password' };
+        renderWake(wakeData);
+      });
+      button(d.hidden ? 'Show' : 'Hide', '', d.hidden ? 'List it again' : 'Not a device to wake: move it to the hidden devices', function () {
+        wolPost(d, d.hidden ? 'show' : 'hide', {}, function () { d.hidden = !d.hidden; renderWake(wakeData); });
+      });
+      row.appendChild(acts);
+      if (wakeForm && wakeForm.mac === d.mac) row.appendChild(wakeFormRow(d));
+      box.appendChild(row);
+    }, hiddenCount ? 'All devices are hidden.' : '');
+  }
+  document.getElementById('wake-toggle').addEventListener('click', function (e) {
+    e.preventDefault();
+    showHidden = !showHidden;
+    renderWake(wakeData);
+  });
+
   // The tabs: the overview, the Docker tab (#docker) while there are
-  // containers and the TeamSpeak tab (#teamspeak) while there is TeamSpeak
-  // data. The tab bar shows once there is more than the overview.
+  // containers, the TeamSpeak tab (#teamspeak) while there is TeamSpeak
+  // data and the Wake tab (#wake) while there are devices to wake. The tab
+  // bar shows once there is more than the overview.
   var tabs = document.getElementById('tabs');
-  var tabNames = ['overview', 'docker', 'teamspeak'];
+  var tabNames = ['overview', 'docker', 'teamspeak', 'wake'];
   function showTabLink(name, on) {
     var a = document.getElementById('tab-' + name);
     if (a.hidden === !on) return;
@@ -827,6 +1008,7 @@ web_index_html() {
     get('containers.json', renderContainers, function () { showTabLink('docker', false); });
     get('teamspeak.json', renderTeamspeak, function () { showTabLink('teamspeak', false); });
     get('updates.json', renderUpdates, function () { renderUpdates({}); });
+    get('wol.json', function (d) { if (wakeForm) wakeData = d; else renderWake(d); }, function () { showTabLink('wake', false); });
   }
 
   showTab();
@@ -900,9 +1082,15 @@ web_links_script() {
   printf 'WL_DONE=%q\n' "${RPI_SETUP_DONE_FILE:-/var/lib/rpi-setup/tasks.done}"
   printf 'WL_TASKS=%q\n' "$(printf '%s\n' "${TASKS[@]}")"
   printf 'WL_LINKS=%q\n' "${WEB_LINKS:-}"
+  printf 'WL_WOL=%q\n' "${WEB_WOL:-}"
+  printf 'WL_WOL_SCAN=%q\n' "$(web_wol_scan_on && echo yes || echo no)"
+  printf 'WL_SEEN=%q\n' "$RPI_WEB_WOL_SEEN"
+  printf 'WL_HIDDEN=%q\n' "$RPI_WEB_WOL_HIDDEN"
+  printf 'WL_PASSWORDS=%q\n' "$RPI_WEB_WOL_PASSWORDS"
   declare -f have container_dir task_in_container pihole_ftl pihole_web_ports write_if_changed \
     web_links_run_json web_links_run_known web_links_run_ports web_links_run_ip web_links_run_http \
     web_links_run_entry web_links_run_custom_parse web_links_run_custom web_links_run_list web_links_run_containers web_links_run_tasks web_links_run_teamspeak \
+    web_links_run_wol_parse web_links_run_wol_neigh web_links_run_wol_seen web_links_run_wol web_links_run_wol_entry \
     web_links_run
   printf 'web_links_run\n'
 }
@@ -1170,8 +1358,8 @@ web_links_run_teamspeak() {
   fi
 }
 
-# Write the lists to $WL_OUT, and containers.json, tasks.json and
-# teamspeak.json next to it; each file only changes when its list does.
+# Write the lists to $WL_OUT, and containers.json, tasks.json,
+# teamspeak.json and wol.json next to it; each file only changes when its list does.
 # WL_DOCKER says once whether Docker answers.
 web_links_run() {
   WL_DOCKER=0
@@ -1180,6 +1368,415 @@ web_links_run() {
   web_links_run_containers | write_if_changed "${WL_OUT%/*}/containers.json" 0644 || true
   web_links_run_tasks | write_if_changed "${WL_OUT%/*}/tasks.json" 0644 || true
   web_links_run_teamspeak
+  if [[ "${WL_WOL_SCAN:-no}" == yes || -n "${WL_WOL//[[:space:];]/}" ]]; then
+    web_links_run_wol | write_if_changed "${WL_OUT%/*}/wol.json" 0644 || true
+  else
+    rm -f "${WL_OUT%/*}/wol.json"
+  fi
+}
+
+# --- Wake-on-LAN (wol.json and the wake helper for the start page) ----------
+
+RPI_WEB_WOL_SCRIPT=/usr/local/sbin/rpi-setup-wol
+RPI_WEB_WOL_UNIT=rpi-setup-wol
+RPI_WEB_WOL_SOCK_DIR=/run/rpi-setup-wol
+RPI_WEB_WOL_SNIPPET=/etc/nginx/snippets/rpi-setup-wol.conf
+RPI_WEB_WOL_SEEN=/var/lib/rpi-setup/wol-seen.tsv
+# Devices hidden on the page and password hashes; the wake helper keeps them
+# (its StateDirectory).
+RPI_WEB_WOL_HIDDEN=/var/lib/rpi-setup-wol/hidden
+RPI_WEB_WOL_PASSWORDS=/var/lib/rpi-setup-wol/passwords
+
+# True when the Wake tab is wanted: devices in WEB_WOL or WEB_WOL_SCAN=yes.
+web_wol_on() {
+  [[ -n "${WEB_WOL:-}" && -n "${WEB_WOL//[[:space:];]/}" ]] || web_wol_scan_on
+}
+
+# WEB_WOL_SCAN, empty meaning yes.
+web_wol_scan_on() {
+  local WEB_WOL_SCAN="${WEB_WOL_SCAN:-yes}"
+  setting_on WEB_WOL_SCAN
+}
+
+# The devices of WEB_WOL ($1), one per line as "mac<TAB>name<TAB>description":
+# entries separated by ";", each "name | MAC address | description" (the
+# description is optional; the MAC with ":" or "-", printed lower case with
+# ":"). Prints why on stderr and returns 1 at the first bad entry.
+web_links_run_wol_parse() {
+  local entry name mac desc n=0 entries=()
+  IFS=';' read -ra entries <<<"$1"
+  for entry in "${entries[@]}"; do
+    [[ "$entry" =~ [^[:space:]] ]] || continue
+    n=$((n + 1))
+    IFS='|' read -r name mac desc <<<"$entry"
+    [[ "$desc" != *'|'* ]] || { printf 'entry %s has more than 3 parts: %s\n' "$n" "$entry" >&2; return 1; }
+    name="$(printf '%s' "$name" | tr -d '[:cntrl:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    mac="$(printf '%s' "$mac" | tr -d '[:space:]' | tr 'A-F-' 'a-f:')"
+    desc="$(printf '%s' "$desc" | tr -d '[:cntrl:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    [[ -n "$name" && -n "$mac" ]] ||
+      { printf 'entry %s needs "name | MAC address | description": %s\n' "$n" "$entry" >&2; return 1; }
+    [[ "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] ||
+      { printf 'entry %s: "%s" is not a MAC address like aa:bb:cc:dd:ee:ff\n' "$n" "$mac" >&2; return 1; }
+    (( n <= 50 )) || { printf 'at most 50 devices (got more)\n' >&2; return 1; }
+    printf '%s\t%s\t%s\n' "$mac" "${name:0:60}" "${desc:0:160}"
+  done
+}
+
+# The neighbor table of the default route's interface, one "ip lladdr mac
+# state" line per device with a MAC address.
+web_links_run_wol_neigh() {
+  local dev
+  dev="$(ip -4 route show default 2>/dev/null | sed -nE 's/.* dev ([^ ]+).*/\1/p' | head -n1)" || dev=""
+  [[ -z "$dev" ]] || ip -4 neigh show dev "$dev" 2>/dev/null | awk '$2 == "lladdr" {print $1, $2, $3, $NF}'
+}
+
+# Remember the devices the Pi sees on its LAN (web_links_run_wol_neigh) in
+# $WL_SEEN as "mac<TAB>ip<TAB>epoch<TAB>name" named by reverse DNS (Pi-hole, the router) when it knows them. Kept 90 days,
+# at most 200. Prints the MACs that answer right now, one per line.
+web_links_run_wol_seen() {
+  local now ip mac state name t old_ip old_name
+  local -A seen_ip=() seen_name=() seen_t=()
+  now="$(date +%s)"
+  if [[ -f "$WL_SEEN" ]]; then
+    while IFS=$'\t' read -r mac ip t name; do
+      [[ "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$t" =~ ^[0-9]+$ ]] || continue
+      (( now - t < 90 * 86400 )) || continue
+      seen_ip[$mac]="$ip" seen_name[$mac]="$name" seen_t[$mac]="$t"
+    done <"$WL_SEEN"
+  fi
+  while read -r ip _ mac state; do
+    mac="${mac,,}"
+    [[ "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$mac" != 00:00:00:00:00:00 ]] || continue
+    old_ip="${seen_ip[$mac]:-}" old_name="${seen_name[$mac]:-}"
+    name="$old_name"
+    # shortcut: looked up once per new address, so a name added to DNS later
+    # shows up when the address changes; look up again by age if that matters.
+    if [[ "$ip" != "$old_ip" ]]; then
+      name="$(timeout 2 getent hosts "$ip" 2>/dev/null | awk '{print $2; exit}')" || name=""
+      name="${name%%.*}"
+      [[ "$name" =~ ^[A-Za-z0-9_-]{1,60}$ ]] || name=""
+    fi
+    seen_ip[$mac]="$ip" seen_name[$mac]="$name" seen_t[$mac]="$now"
+    [[ "$state" == STALE ]] || printf '%s\n' "$mac"
+  done < <(web_links_run_wol_neigh)
+  for mac in "${!seen_t[@]}"; do
+    printf '%s\t%s\t%s\t%s\n' "$mac" "${seen_ip[$mac]}" "${seen_t[$mac]}" "${seen_name[$mac]}"
+  done | sort -t$'\t' -k3,3nr -k1,1 | head -n 200 | write_if_changed "$WL_SEEN" 0600 || true
+}
+
+# Print wol.json: the devices of WEB_WOL (WL_WOL) first, then, with
+# WL_WOL_SCAN=yes, every other device seen on the LAN in the last 90 days,
+# the most recently seen first. "awake" is true while it answers the Pi,
+# "hidden" while its MAC is in $WL_HIDDEN (the page's Hide button), "locked"
+# while it has a password in $WL_PASSWORDS.
+web_links_run_wol() {
+  local sep="" mac name desc ip t seen awake_list=""
+  local -A named=() last_ip=() last_t=() last_name=() hidden=() locked=()
+  if [[ "${WL_WOL_SCAN:-no}" == yes ]]; then
+    awake_list=" $(web_links_run_wol_seen | tr '\n' ' ')"
+  else
+    # Nothing is remembered, but the devices of WEB_WOL still get their dot.
+    awake_list=" $(web_links_run_wol_neigh | awk '$4 != "STALE" {print tolower($3)}' | tr '\n' ' ')"
+  fi
+  if [[ -f "${WL_SEEN:-}" ]]; then
+    while IFS=$'\t' read -r mac ip t name; do
+      last_ip[$mac]="$ip" last_name[$mac]="$name" last_t[$mac]="$t"
+    done <"$WL_SEEN"
+  fi
+  if [[ -f "${WL_HIDDEN:-}" ]]; then
+    while read -r mac; do hidden[$mac]=1; done <"$WL_HIDDEN"
+  fi
+  if [[ -f "${WL_PASSWORDS:-}" ]]; then
+    while IFS=$'\t' read -r mac _; do locked[$mac]=1; done <"$WL_PASSWORDS"
+  fi
+  printf '{"devices":[\n'
+  while IFS=$'\t' read -r mac name desc; do
+    [[ -z "${named[$mac]:-}" ]] || continue
+    named[$mac]=1
+    web_links_run_wol_entry "$mac" "$name" "$desc" yes
+  done < <(web_links_run_wol_parse "${WL_WOL:-}" 2>/dev/null || true)
+  if [[ "${WL_WOL_SCAN:-no}" == yes && -f "${WL_SEEN:-}" ]]; then
+    while IFS=$'\t' read -r mac ip t name; do
+      [[ -z "${named[$mac]:-}" ]] || continue
+      web_links_run_wol_entry "$mac" "${name:-$ip}" "" no
+    done <"$WL_SEEN"
+  fi
+  printf '\n]}\n'
+}
+
+# One device of wol.json: MAC $1, name $2, description $3, named $4 (yes/no).
+# Uses the caller's sep, last_ip, last_t, hidden, locked and awake_list.
+web_links_run_wol_entry() {
+  local mac="$1" seen="" awake=false
+  [[ -z "${last_t[$mac]:-}" ]] || seen="$(date -u -d "@${last_t[$mac]}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || seen=""
+  [[ "$awake_list" != *" $mac "* ]] || awake=true
+  printf '%s{"mac":"%s","name":%s,"description":%s,"ip":%s,"seen":%s,"awake":%s,"named":%s,"hidden":%s,"locked":%s}' "$sep" "$mac" \
+    "$(web_links_run_json "$2")" "$(web_links_run_json "$3")" "$(web_links_run_json "${last_ip[$mac]:-}")" \
+    "$(web_links_run_json "$seen")" "$awake" "$([[ "$4" == yes ]] && echo true || echo false)" \
+    "$([[ -n "${hidden[$mac]:-}" ]] && echo true || echo false)" \
+    "$([[ -n "${locked[$mac]:-}" ]] && echo true || echo false)"
+  sep=$',\n'
+}
+
+# The nginx lines that hand POST /wol/<mac> to the wake helper's socket.
+web_wol_location() {
+  web_wol_on || return 0
+  cat <<EOS
+# Managed by rpi-setup (tasks/web.sh, WEB_WOL settings).
+location ^~ /wol/ {
+    limit_except POST { deny all; }
+    proxy_pass http://unix:$RPI_WEB_WOL_SOCK_DIR/http.sock;
+}
+EOS
+}
+
+# Native nginx: the snippet with web_wol_location, included once from the
+# default site $1 (after its first server_name line). Left out of the site
+# while Wake-on-LAN was never turned on.
+web_wol_nginx_native() {
+  local site="$1"
+  if ! grep -qF "$RPI_WEB_WOL_SNIPPET" "$site"; then
+    web_wol_on || return 0
+    grep -qE '^[[:space:]]*server_name' "$site" ||
+      { warn "No server_name line in $site; Wake-on-LAN buttons will not work (add: include $RPI_WEB_WOL_SNIPPET;)"; return 0; }
+    install -m 0755 -d "$(dirname "$RPI_WEB_WOL_SNIPPET")"
+    web_wol_location | write_if_changed "$RPI_WEB_WOL_SNIPPET" 0644 || true
+    sed -Ei "0,/^([[:space:]]*)server_name.*/s##&\n\1include $RPI_WEB_WOL_SNIPPET;#" "$site"
+    return 0
+  fi
+  web_wol_location | write_if_changed "$RPI_WEB_WOL_SNIPPET" 0644 || true
+}
+
+# Install (or, with Wake-on-LAN off, remove) the wake helper: a small Python
+# web server on a Unix socket that nginx forwards the page's Wake buttons
+# to. It sends the magic packet only to a MAC address in $1/wol.json.
+web_wol_install() {
+  local list="$1/wol.json" changed=0
+  if ! web_wol_on; then
+    if [[ -e "/etc/systemd/system/$RPI_WEB_WOL_UNIT.service" ]]; then
+      systemctl disable --now "$RPI_WEB_WOL_UNIT.service" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/$RPI_WEB_WOL_UNIT.service"
+      systemctl daemon-reload
+      info 'Wake-on-LAN turned off (WEB_WOL empty, WEB_WOL_SCAN=no)'
+    fi
+    rm -f "$RPI_WEB_WOL_SCRIPT" "$list" "$RPI_WEB_WOL_SEEN"
+    return 0
+  fi
+  have python3 || apt_install python3
+  install -m 0755 -d "$(dirname "$RPI_WEB_WOL_SCRIPT")"
+  web_wol_script | write_if_changed "$RPI_WEB_WOL_SCRIPT" 0755 && changed=1
+  printf '%s\n' \
+    '[Unit]' \
+    'Description=Wake-on-LAN buttons of the start page (tasks/web.sh)' \
+    '' \
+    '[Service]' \
+    "ExecStart=$RPI_WEB_WOL_SCRIPT $RPI_WEB_WOL_SOCK_DIR/http.sock $list" \
+    'DynamicUser=yes' \
+    "RuntimeDirectory=${RPI_WEB_WOL_SOCK_DIR#/run/}" \
+    'RuntimeDirectoryMode=0755' \
+    'RuntimeDirectoryPreserve=yes' \
+    "StateDirectory=$(basename "$(dirname "$RPI_WEB_WOL_HIDDEN")")" \
+    'Restart=on-failure' \
+    'NoNewPrivileges=yes' \
+    'ProtectSystem=strict' \
+    'ProtectHome=yes' \
+    'PrivateDevices=yes' \
+    'CapabilityBoundingSet=' \
+    'RestrictAddressFamilies=AF_UNIX AF_INET' \
+    '' \
+    '[Install]' \
+    'WantedBy=multi-user.target' |
+    write_if_changed "/etc/systemd/system/$RPI_WEB_WOL_UNIT.service" && changed=1
+  if [[ $changed -eq 1 ]]; then
+    systemctl daemon-reload
+    systemctl restart "$RPI_WEB_WOL_UNIT.service" 2>/dev/null || true
+  fi
+  systemctl enable --now "$RPI_WEB_WOL_UNIT.service"
+}
+
+# The wake helper (python3), for POST requests with the header "X-Wake: 1"
+# (which a page on another site cannot send without asking first) and an
+# optional JSON body:
+#   /wol/<mac>           sends the magic packet to the LAN broadcast address,
+#                        port 9; {"password": ...} for a device that has one
+#   /wol/<mac>/password  {"password": current, "new": new} sets, changes or,
+#                        with an empty "new", removes the device's password
+#   /wol/<mac>/hide|show changes the hidden list
+# Hidden list and password hashes (PBKDF2) live in $STATE_DIRECTORY.
+# "rpi-setup-wol clear-passwords" (as root) removes every password.
+web_wol_script() {
+  cat <<'EOS'
+#!/usr/bin/env python3
+# Written by rpi-setup (tasks/web.sh): the Wake-on-LAN buttons of the start
+# page. Re-run "sudo bash setup.sh web" instead of editing this file.
+# "sudo rpi-setup-wol clear-passwords" removes the password of every device.
+import hashlib, hmac, json, os, re, socket, socketserver, sys, threading, time
+from http.server import BaseHTTPRequestHandler
+
+STATE = os.environ.get('STATE_DIRECTORY', '/var/lib/rpi-setup-wol')
+HIDDEN = os.path.join(STATE, 'hidden')
+PASSWORDS = os.path.join(STATE, 'passwords')
+MAC = re.compile(r'([0-9a-f]{2}:){5}[0-9a-f]{2}')
+ROUNDS = 200000
+SLOW = threading.Lock()  # wrong passwords wait their turn, 2 s each
+HASHING = threading.BoundedSemaphore(2)  # a flood of passwords keeps cores free
+SAVE = threading.Lock()
+
+
+def known(mac):
+    try:
+        with open(LIST, encoding='utf-8') as f:
+            return any(d.get('mac') == mac for d in json.load(f).get('devices', []))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def wake(mac):
+    packet = b'\xff' * 6 + bytes.fromhex(mac.replace(':', '')) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.sendto(packet, ('255.255.255.255', 9))
+
+
+def read_lines(path):
+    """Lines "mac" or "mac<TAB>value" of a state file, as a dict."""
+    out = {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                mac, _, value = line.rstrip('\n').partition('\t')
+                if MAC.fullmatch(mac):
+                    out[mac] = value
+    except OSError:
+        pass
+    return out
+
+
+def write_lines(path, items):
+    tmp = path + '.tmp'
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
+        f.writelines(m + ('\t' + v if v else '') + '\n' for m, v in sorted(items.items()))
+    os.replace(tmp, path)
+
+
+def hash_password(password):
+    salt = os.urandom(16)
+    with HASHING:
+        digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, ROUNDS)
+    return 'pbkdf2-sha256$%d$%s$%s' % (ROUNDS, salt.hex(), digest.hex())
+
+
+def check_password(password, stored):
+    try:
+        _, rounds, salt, digest = stored.split('$')
+        with HASHING:
+            got = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), int(rounds))
+    except ValueError:
+        return False
+    return hmac.compare_digest(got.hex(), digest)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def address_string(self):
+        return 'nginx'
+
+    def reply(self, code, text):
+        body = text.encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            return None
+        if not 0 <= length <= 4096:
+            return None
+        try:
+            data = json.loads(self.rfile.read(length) or b'{}')
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        return {k: v if isinstance(v, str) else '' for k, v in data.items()}
+
+    def password_ok(self, mac, data):
+        stored = read_lines(PASSWORDS).get(mac)
+        if not stored or check_password(data.get('password', ''), stored):
+            return True
+        with SLOW:
+            time.sleep(2)
+        self.log_message('wrong password for %s', mac)
+        return False
+
+    def do_POST(self):
+        if self.headers.get('X-Wake') != '1':
+            return self.reply(403, 'missing X-Wake header')
+        parts = self.path.split('?')[0].strip('/').split('/') + ['']
+        if parts[0] != 'wol' or not 3 <= len(parts) <= 4 or parts[2] not in ('', 'hide', 'show', 'password'):
+            return self.reply(404, 'no such action')
+        mac, action = parts[1].lower(), parts[2]
+        data = self.body()
+        if data is None:
+            return self.reply(400, 'the body must be a small JSON object')
+        hidden = read_lines(HIDDEN)
+        if not MAC.fullmatch(mac) or not (known(mac) or (action == 'show' and mac in hidden)):
+            return self.reply(404, 'not a device of the start page')
+        try:
+            if action in ('hide', 'show'):
+                with SAVE:
+                    hidden = read_lines(HIDDEN)
+                    if action == 'hide':
+                        hidden[mac] = ''
+                    else:
+                        hidden.pop(mac, None)
+                    write_lines(HIDDEN, hidden)
+                return self.reply(200, action)
+            if not self.password_ok(mac, data):
+                return self.reply(403, 'wrong password')
+            if action == 'password':
+                new = data.get('new', '')
+                if new and not 4 <= len(new) <= 200:
+                    return self.reply(400, 'the password needs 4 to 200 characters')
+                with SAVE:
+                    passwords = read_lines(PASSWORDS)
+                    if new:
+                        passwords[mac] = hash_password(new)
+                    else:
+                        passwords.pop(mac, None)
+                    write_lines(PASSWORDS, passwords)
+                self.log_message('password %s for %s', 'set' if new else 'removed', mac)
+                return self.reply(200, 'password set' if new else 'password removed')
+        except OSError as e:
+            return self.reply(500, 'could not save: %s' % e)
+        try:
+            wake(mac)
+        except OSError as e:
+            return self.reply(500, 'could not send the packet: %s' % e)
+        self.log_message('woke %s', mac)
+        self.reply(200, 'sent')
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+if sys.argv[1:] == ['clear-passwords']:
+    count = len(read_lines(PASSWORDS))
+    if os.path.exists(PASSWORDS):
+        os.remove(PASSWORDS)
+    print('Removed the password of %d device(s); every device can be woken without one again.' % count)
+    sys.exit(0)
+SOCK, LIST = sys.argv[1], sys.argv[2]
+if os.path.exists(SOCK):
+    os.unlink(SOCK)
+server = Server(SOCK, Handler)
+os.chmod(SOCK, 0o666)  # nginx (www-data or the container's user) connects
+server.serve_forever()
+EOS
 }
 
 # --- Update check (updates.json for the start page) ------------------------
@@ -1579,10 +2176,12 @@ run_web_container() {
   install -m 0755 -d "$dir" "$dir/conf" "$dir/html"
   if web_container_compose "$dir" "$name" | write_if_changed "$dir/docker-compose.yml" 0644; then changed=1; fi
   if web_container_site "$port" | write_if_changed "$dir/conf/default.conf" 0644; then changed=1; fi
+  if web_wol_location | write_if_changed "$dir/conf/wol.inc" 0644; then changed=1; fi
   container_pull "$dir"
 
   container_copy_once "$dir" /var/www/html "$dir/html" || true
   web_index_page "$dir/html/index.html"
+  web_wol_install "$dir/html"
   web_links_install "$dir/html"
   web_updates_install "$dir/html"
   local extra=""
@@ -1615,6 +2214,7 @@ ${v6}
     location / {
         try_files \$uri \$uri/ =404;
     }
+    include /etc/nginx/conf.d/wol.inc;
 }
 EOF
 }
@@ -1658,4 +2258,6 @@ services:
         target: /etc/nginx/conf.d
         read_only: true
 EOF
+  # Short syntax: Docker creates the folder when the wake helper has not yet.
+  ! web_wol_on || printf '      - %s:%s\n' "$RPI_WEB_WOL_SOCK_DIR" "$RPI_WEB_WOL_SOCK_DIR"
 }

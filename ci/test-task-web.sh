@@ -166,11 +166,48 @@ bad_link "links: at most three parts" 'Pat | pat.local | a | b' 'more than 3 par
 bad_link "links: the second entry is named" 'Pat | pat.local; Alex' 'entry 2'
 bad_link "links: at most 20" "$(printf 'A | a.local;%.0s' {1..21})" 'at most 20'
 
+# --- WEB_WOL -------------------------------------------------------------------
+assert_eq "wol: none by default" "" "$(web_links_run_wol_parse '')"
+assert_eq "wol: name, MAC (lower case, with :), description" \
+  $'aa:bb:cc:dd:ee:0f\tAlex-PC\tGaming PC\n11:22:33:44:55:66\tNAS\t' \
+  "$(web_links_run_wol_parse ' Alex-PC | AA-BB-CC-DD-EE-0F | Gaming PC ; NAS|11:22:33:44:55:66')"
+bad_wol() {
+  local out
+  out="$(web_links_run_wol_parse "$2" 2>&1 >/dev/null)" && { fail "$1: accepted"; return; }
+  assert_contains "$1" "$3" "$out"
+}
+bad_wol "wol: an entry needs a MAC" 'Kim' 'entry 1 needs'
+bad_wol "wol: the MAC is checked" 'Kim | aa:bb:cc:dd:ee' 'not a MAC address'
+bad_wol "wol: no quotes in the MAC" 'Kim | aa:bb:cc:dd:ee:"f' 'not a MAC address'
+bad_wol "wol: at most three parts" 'Kim | aa:bb:cc:dd:ee:ff | a | b' 'more than 3 parts'
+bad_wol "wol: at most 50" "$(printf 'A | aa:bb:cc:dd:ee:ff;%.0s' {1..51})" 'at most 50'
+assert_eq "wol: on by default (WEB_WOL_SCAN empty means yes)" on "$(WEB_WOL_SCAN='' WEB_WOL='' web_wol_on && echo on || echo off)"
+assert_eq "wol: off with no devices and WEB_WOL_SCAN=no" off "$(WEB_WOL_SCAN=no WEB_WOL=' ; ' web_wol_on && echo on || echo off)"
+assert_eq "wol: on with devices and WEB_WOL_SCAN=no" on "$(WEB_WOL_SCAN=no WEB_WOL='A | aa:bb:cc:dd:ee:ff' web_wol_on && echo on || echo off)"
+assert_contains "wol: nginx hands /wol/ to the helper's socket" "proxy_pass http://unix:/run/rpi-setup-wol/http.sock;" "$(WEB_WOL_SCAN=yes web_wol_location)"
+assert_eq "wol: no nginx lines when off" "" "$(WEB_WOL_SCAN=no WEB_WOL='' web_wol_location)"
+WEB_IMAGE=nginx:stable-alpine
+assert_contains "wol: the container gets the socket folder" "      - /run/rpi-setup-wol:/run/rpi-setup-wol" "$(WEB_WOL_SCAN=yes web_container_compose /opt/web web)"
+assert_lacks "wol: ... only when on" "rpi-setup-wol" "$(WEB_WOL_SCAN=no WEB_WOL='' web_container_compose /opt/web web)"
+assert_contains "wol: the container's site includes wol.inc" "include /etc/nginx/conf.d/wol.inc;" "$(web_container_site 80)"
+# The native default site gets the include line once, after server_name.
+printf 'server {\n\tlisten 80 default_server;\n\tserver_name _;\n\tlocation / {\n\t}\n}\n' >"$TMP/site"
+(RPI_WEB_WOL_SNIPPET="$TMP/snippets/wol.conf" WEB_WOL_SCAN=no WEB_WOL='' web_wol_nginx_native "$TMP/site")
+assert_lacks "wol: the native site is left alone while it is off" "include" "$(cat "$TMP/site")"
+(RPI_WEB_WOL_SNIPPET="$TMP/snippets/wol.conf" WEB_WOL_SCAN=yes web_wol_nginx_native "$TMP/site")
+(RPI_WEB_WOL_SNIPPET="$TMP/snippets/wol.conf" WEB_WOL_SCAN=yes web_wol_nginx_native "$TMP/site")
+assert_eq "wol: the native site includes the snippet once, after server_name" \
+  $'\tserver_name _;\n\tinclude '"$TMP"$'/snippets/wol.conf;\n\tlocation / {' "$(sed -n '3,5p' "$TMP/site")"
+assert_contains "wol: ... which holds the location" "location ^~ /wol/" "$(cat "$TMP/snippets/wol.conf")"
+(RPI_WEB_WOL_SNIPPET="$TMP/snippets/wol.conf" WEB_WOL_SCAN=no WEB_WOL='' web_wol_nginx_native "$TMP/site")
+assert_eq "wol: turned off, the snippet is emptied (the include stays)" "" "$(cat "$TMP/snippets/wol.conf")"
+
 # --- the service list script -----------------------------------------------------
 TASKS=("base|OS update, EEPROM firmware" "web|nginx with a start page" "docker|Docker Engine")
 RPI_SETUP_DONE_FILE="$TMP/tasks.done"
 printf '%s\n' docker base 'bad name' gone >"$RPI_SETUP_DONE_FILE"
 WEB_LINKS="NAS | 192.168.0.20:5050 | Files and photos; Printer|https://dead.local/ink?x=1 ;  ; Robin's Pi | [fd00::30]:8080/start/ | "
+RPI_WEB_WOL_SEEN="$TMP/wol-seen.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden"
 web_links_script "$TMP/html/services.json" >"$TMP/web-links"
 unset WEB_LINKS
 assert_ok "script: valid bash" bash -n "$TMP/web-links"
@@ -319,6 +356,112 @@ assert_eq "teamspeak: a fresh usage summary is copied" '{"online":[]}' "$(cat "$
 touch -d '-11 minutes' "$opt/teamspeak/usage/data/usage.json"
 run_links
 assert_eq "teamspeak: a stale summary is removed" no "$(test -e "$TMP/html/teamspeak.json" && echo yes || echo no)"
+
+# --- wol.json and the wake helper -------------------------------------------------
+cp "$bin/ip" "$TMP/ip.saved"
+cat >"$bin/ip" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "-4 route show default") echo "default via 192.168.0.1 dev eth0 proto dhcp src 192.168.0.9 metric 100" ;;
+  "-4 neigh show dev eth0")
+    echo "192.168.0.1 lladdr 0c:0c:0c:0c:0c:01 REACHABLE"
+    echo "192.168.0.30 lladdr AA:BB:CC:DD:EE:0F STALE"
+    echo "192.168.0.40 lladdr 02:00:00:00:00:40 DELAY"
+    echo "192.168.0.50 FAILED" ;;
+  *) echo "1.1.1.1 via 192.168.0.1 dev eth0 src 192.168.0.9 uid 0" ;;
+esac
+EOF
+cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+echo "$2" >>"${0%/*}/getent.log"
+case "$2" in
+  192.168.0.40) echo "192.168.0.40    kims-tv.fritz.box" ;;
+  192.168.0.1) echo "192.168.0.1     bad<name>" ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$bin/ip" "$bin/getent"
+printf '%s\t%s\t%s\t%s\n' 99:99:99:99:99:99 192.168.0.99 1000 old \
+  22:22:22:22:22:22 192.168.0.22 "$(( $(date +%s) - 86400 ))" robins-pc >"$TMP/wol-seen.tsv"
+echo 02:00:00:00:00:40 >"$TMP/wol-hidden"
+printf "aa:bb:cc:dd:ee:0f\tpbkdf2-sha256\$1\$00\$00\n" >"$TMP/wol-passwords"
+WEB_WOL="Alex-PC | aa:bb:cc:dd:ee:0f | Gaming PC" WEB_WOL_SCAN=yes \
+  RPI_WEB_WOL_SEEN="$TMP/wol-seen.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" RPI_WEB_WOL_PASSWORDS="$TMP/wol-passwords" \
+  web_links_script "$TMP/html/services.json" >"$TMP/web-links"
+run_links
+if command -v python3 >/dev/null 2>&1; then
+  wol="$(python3 -c '
+import json, sys
+for d in json.load(open(sys.argv[1]))["devices"]:
+    print("%s|%s|%s|%s|%s|%s|%s|%s|%s" % (d["mac"], d["name"], d["description"], d["ip"], bool(d["seen"]), d["awake"], d["named"], d["hidden"], d["locked"]))
+' "$TMP/html/wol.json" 2>&1)" || wol="not JSON: $wol"
+  assert_eq "wol.json: WEB_WOL first, then the seen devices, newest first, hidden and locked marked, old ones dropped" \
+'aa:bb:cc:dd:ee:0f|Alex-PC|Gaming PC|192.168.0.30|True|False|True|False|True
+02:00:00:00:00:40|kims-tv||192.168.0.40|True|True|False|True|False
+0c:0c:0c:0c:0c:01|192.168.0.1||192.168.0.1|True|True|False|False|False
+22:22:22:22:22:22|robins-pc||192.168.0.22|True|False|False|False|False' "$wol"
+else
+  skip "wol.json: python3 not installed"
+fi
+run_links
+assert_eq "wol: a known name is not looked up again" 3 "$(grep -c . "$bin/getent.log")"
+WEB_WOL="TV | 02:00:00:00:00:40" WEB_WOL_SCAN=no RPI_WEB_WOL_SEEN="$TMP/wol-none.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" \
+  web_links_script "$TMP/html/services.json" >"$TMP/web-links"
+run_links
+assert_contains "wol: without the scan a device of WEB_WOL still gets its dot" '"mac":"02:00:00:00:00:40","name":"TV","description":"","ip":"","seen":"","awake":true' "$(cat "$TMP/html/wol.json")"
+assert_eq "wol: ... and nothing is remembered" no "$(test -e "$TMP/wol-none.tsv" && echo yes || echo no)"
+WEB_WOL="" WEB_WOL_SCAN=no RPI_WEB_WOL_SEEN="$TMP/wol-seen.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" \
+  web_links_script "$TMP/html/services.json" >"$TMP/web-links"
+run_links
+assert_eq "wol: no wol.json when it is off" no "$(test -e "$TMP/html/wol.json" && echo yes || echo no)"
+cp "$TMP/ip.saved" "$bin/ip"
+
+# The wake helper, on a socket of its own; the magic packet goes to a stub.
+if command -v python3 >/dev/null 2>&1 && grep -q unix-socket <<<"$(curl --help all 2>/dev/null)"; then
+  install -d "$TMP/wol-state"
+  printf '{"devices":[{"mac":"aa:bb:cc:dd:ee:0f"},{"mac":"02:00:00:00:00:41"}]}\n' >"$TMP/wol.json"
+  web_wol_script >"$TMP/wol.py"
+  sed -i 's/^def wake(mac):/def wake(mac):\n    open(os.environ["WOL_SENT"], "a").write(mac + "\\n")\n    return\n\ndef unused(mac):/' "$TMP/wol.py"
+  WOL_SENT="$TMP/wol-sent" STATE_DIRECTORY="$TMP/wol-state" python3 "$TMP/wol.py" "$TMP/wol.sock" "$TMP/wol.json" 2>"$TMP/wol.log" &
+  wolpid=$!
+  for _ in $(seq 50); do [[ -S "$TMP/wol.sock" ]] && break; sleep 0.1; done
+  wolreq() { curl -s -o /dev/null -w '%{http_code}' --unix-socket "$TMP/wol.sock" -X POST "$@"; }
+  wolpw() { wolreq -H 'X-Wake: 1' -d "$2" "http://x/wol/02:00:00:00:00:41$1"; }
+  assert_eq "helper: wakes a device of wol.json" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f)"
+  assert_eq "helper: ... sending its packet" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-sent" 2>/dev/null)"
+  assert_eq "helper: not without the X-Wake header" 403 "$(wolreq http://x/wol/aa:bb:cc:dd:ee:0f)"
+  assert_eq "helper: not a MAC that is not on the page" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/11:22:33:44:55:66)"
+  assert_eq "helper: not /wol/ without a MAC" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/)"
+  assert_eq "helper: not a path under an action" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/hide/x)"
+  assert_eq "helper: not an unknown action" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/eject)"
+  assert_eq "helper: hides a device" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/hide)"
+  assert_eq "helper: ... in its state folder" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-state/hidden" 2>/dev/null)"
+  assert_eq "helper: shows it again" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/show)"
+  assert_eq "helper: ... emptying the list" "" "$(cat "$TMP/wol-state/hidden" 2>/dev/null)"
+  assert_eq "helper: the socket is open to nginx's user" 666 "$(stat -c %a "$TMP/wol.sock")"
+  assert_eq "password: a device without one wakes without one" 200 "$(wolpw '' '{}')"
+  assert_eq "password: the first one is set without a current one" 200 "$(wolpw /password '{"new":"s3cret"}')"
+  assert_contains "password: ... stored as a hash, not in plain text" "pbkdf2-sha256\$" "$(cat "$TMP/wol-state/passwords")"
+  assert_lacks "password: ... (no s3cret in the file)" "s3cret" "$(cat "$TMP/wol-state/passwords")"
+  assert_eq "password: ... readable only by the helper" 600 "$(stat -c %a "$TMP/wol-state/passwords")"
+  assert_eq "password: now Wake needs it" 403 "$(wolpw '' '{}')"
+  assert_eq "password: ... and refuses a wrong one" 403 "$(wolpw '' '{"password":"nope"}')"
+  assert_eq "password: ... and takes the right one" 200 "$(wolpw '' '{"password":"s3cret"}')"
+  assert_eq "password: it cannot be changed without the current one" 403 "$(wolpw /password '{"new":"other"}')"
+  assert_eq "password: a new one needs 4 characters" 400 "$(wolpw /password '{"password":"s3cret","new":"abc"}')"
+  assert_eq "password: other devices stay open" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f)"
+  assert_eq "password: a body that is not a JSON object is refused" 400 "$(wolpw '' '[1]')"
+  assert_eq "password: removed with the current one and an empty new one" 200 "$(wolpw /password '{"password":"s3cret","new":""}')"
+  assert_eq "password: ... then Wake is open again" 200 "$(wolpw '' '{}')"
+  wolpw /password '{"new":"s3cret"}' >/dev/null
+  out="$(STATE_DIRECTORY="$TMP/wol-state" python3 "$TMP/wol.py" clear-passwords)"
+  assert_contains "password: clear-passwords removes every password" "1 device" "$out"
+  assert_eq "password: ... so Wake is open again" 200 "$(wolpw '' '{}')"
+  kill "$wolpid" 2>/dev/null || true
+  wait "$wolpid" 2>/dev/null || true
+else
+  skip "helper: python3 or curl --unix-socket not available"
+fi
 
 printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/docker"
 printf '#!/usr/bin/env bash\nexit 2\n' >"$bin/ip"
