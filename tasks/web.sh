@@ -1090,7 +1090,7 @@ web_links_script() {
   declare -f have container_dir task_in_container pihole_ftl pihole_web_ports write_if_changed \
     web_links_run_json web_links_run_known web_links_run_ports web_links_run_ip web_links_run_http \
     web_links_run_entry web_links_run_custom_parse web_links_run_custom web_links_run_list web_links_run_containers web_links_run_tasks web_links_run_teamspeak \
-    web_links_run_wol_parse web_links_run_wol_seen web_links_run_wol web_links_run_wol_entry \
+    web_links_run_wol_parse web_links_run_wol_neigh web_links_run_wol_seen web_links_run_wol web_links_run_wol_entry \
     web_links_run
   printf 'web_links_run\n'
 }
@@ -1422,12 +1422,19 @@ web_links_run_wol_parse() {
   done
 }
 
-# Remember the devices the Pi sees on its LAN (the neighbor table of the
-# default route's interface) in $WL_SEEN as "mac<TAB>ip<TAB>epoch<TAB>name"
-# named by reverse DNS (Pi-hole, the router) when it knows them. Kept 90 days,
+# The neighbor table of the default route's interface, one "ip lladdr mac
+# state" line per device with a MAC address.
+web_links_run_wol_neigh() {
+  local dev
+  dev="$(ip -4 route show default 2>/dev/null | sed -nE 's/.* dev ([^ ]+).*/\1/p' | head -n1)" || dev=""
+  [[ -z "$dev" ]] || ip -4 neigh show dev "$dev" 2>/dev/null | awk '$2 == "lladdr" {print $1, $2, $3, $NF}'
+}
+
+# Remember the devices the Pi sees on its LAN (web_links_run_wol_neigh) in
+# $WL_SEEN as "mac<TAB>ip<TAB>epoch<TAB>name" named by reverse DNS (Pi-hole, the router) when it knows them. Kept 90 days,
 # at most 200. Prints the MACs that answer right now, one per line.
 web_links_run_wol_seen() {
-  local dev now ip mac state name t old_ip old_name
+  local now ip mac state name t old_ip old_name
   local -A seen_ip=() seen_name=() seen_t=()
   now="$(date +%s)"
   if [[ -f "$WL_SEEN" ]]; then
@@ -1437,24 +1444,21 @@ web_links_run_wol_seen() {
       seen_ip[$mac]="$ip" seen_name[$mac]="$name" seen_t[$mac]="$t"
     done <"$WL_SEEN"
   fi
-  dev="$(ip -4 route show default 2>/dev/null | sed -nE 's/.* dev ([^ ]+).*/\1/p' | head -n1)" || dev=""
-  if [[ -n "$dev" ]]; then
-    while read -r ip _ mac state; do
-      mac="${mac,,}"
-      [[ "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$mac" != 00:00:00:00:00:00 ]] || continue
-      old_ip="${seen_ip[$mac]:-}" old_name="${seen_name[$mac]:-}"
-      name="$old_name"
-      # shortcut: looked up once per new address, so a name added to DNS later
-      # shows up when the address changes; look up again by age if that matters.
-      if [[ "$ip" != "$old_ip" ]]; then
-        name="$(timeout 2 getent hosts "$ip" 2>/dev/null | awk '{print $2; exit}')" || name=""
-        name="${name%%.*}"
-        [[ "$name" =~ ^[A-Za-z0-9_-]{1,60}$ ]] || name=""
-      fi
-      seen_ip[$mac]="$ip" seen_name[$mac]="$name" seen_t[$mac]="$now"
-      [[ "$state" == STALE ]] || printf '%s\n' "$mac"
-    done < <(ip -4 neigh show dev "$dev" 2>/dev/null | awk '$2 == "lladdr" {print $1, $2, $3, $NF}')
-  fi
+  while read -r ip _ mac state; do
+    mac="${mac,,}"
+    [[ "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ && "$mac" != 00:00:00:00:00:00 ]] || continue
+    old_ip="${seen_ip[$mac]:-}" old_name="${seen_name[$mac]:-}"
+    name="$old_name"
+    # shortcut: looked up once per new address, so a name added to DNS later
+    # shows up when the address changes; look up again by age if that matters.
+    if [[ "$ip" != "$old_ip" ]]; then
+      name="$(timeout 2 getent hosts "$ip" 2>/dev/null | awk '{print $2; exit}')" || name=""
+      name="${name%%.*}"
+      [[ "$name" =~ ^[A-Za-z0-9_-]{1,60}$ ]] || name=""
+    fi
+    seen_ip[$mac]="$ip" seen_name[$mac]="$name" seen_t[$mac]="$now"
+    [[ "$state" == STALE ]] || printf '%s\n' "$mac"
+  done < <(web_links_run_wol_neigh)
   for mac in "${!seen_t[@]}"; do
     printf '%s\t%s\t%s\t%s\n' "$mac" "${seen_ip[$mac]}" "${seen_t[$mac]}" "${seen_name[$mac]}"
   done | sort -t$'\t' -k3,3nr -k1,1 | head -n 200 | write_if_changed "$WL_SEEN" 0600 || true
@@ -1470,6 +1474,9 @@ web_links_run_wol() {
   local -A named=() last_ip=() last_t=() last_name=() hidden=() locked=()
   if [[ "${WL_WOL_SCAN:-no}" == yes ]]; then
     awake_list=" $(web_links_run_wol_seen | tr '\n' ' ')"
+  else
+    # Nothing is remembered, but the devices of WEB_WOL still get their dot.
+    awake_list=" $(web_links_run_wol_neigh | awk '$4 != "STALE" {print tolower($3)}' | tr '\n' ' ')"
   fi
   if [[ -f "${WL_SEEN:-}" ]]; then
     while IFS=$'\t' read -r mac ip t name; do

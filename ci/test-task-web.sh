@@ -405,6 +405,11 @@ else
 fi
 run_links
 assert_eq "wol: a known name is not looked up again" 3 "$(grep -c . "$bin/getent.log")"
+WEB_WOL="TV | 02:00:00:00:00:40" WEB_WOL_SCAN=no RPI_WEB_WOL_SEEN="$TMP/wol-none.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" \
+  web_links_script "$TMP/html/services.json" >"$TMP/web-links"
+run_links
+assert_contains "wol: without the scan a device of WEB_WOL still gets its dot" '"mac":"02:00:00:00:00:40","name":"TV","description":"","ip":"","seen":"","awake":true' "$(cat "$TMP/html/wol.json")"
+assert_eq "wol: ... and nothing is remembered" no "$(test -e "$TMP/wol-none.tsv" && echo yes || echo no)"
 WEB_WOL="" WEB_WOL_SCAN=no RPI_WEB_WOL_SEEN="$TMP/wol-seen.tsv" RPI_WEB_WOL_HIDDEN="$TMP/wol-hidden" \
   web_links_script "$TMP/html/services.json" >"$TMP/web-links"
 run_links
