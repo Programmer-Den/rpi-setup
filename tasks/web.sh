@@ -1612,6 +1612,7 @@ PASSWORDS = os.path.join(STATE, 'passwords')
 MAC = re.compile(r'([0-9a-f]{2}:){5}[0-9a-f]{2}')
 ROUNDS = 200000
 SLOW = threading.Lock()  # wrong passwords wait their turn, 2 s each
+HASHING = threading.BoundedSemaphore(2)  # a flood of passwords keeps cores free
 SAVE = threading.Lock()
 
 
@@ -1653,14 +1654,16 @@ def write_lines(path, items):
 
 def hash_password(password):
     salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, ROUNDS)
+    with HASHING:
+        digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, ROUNDS)
     return 'pbkdf2-sha256$%d$%s$%s' % (ROUNDS, salt.hex(), digest.hex())
 
 
 def check_password(password, stored):
     try:
         _, rounds, salt, digest = stored.split('$')
-        got = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), int(rounds))
+        with HASHING:
+            got = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), int(rounds))
     except ValueError:
         return False
     return hmac.compare_digest(got.hex(), digest)
@@ -1683,7 +1686,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length') or 0)
         except ValueError:
             return None
-        if length > 4096:
+        if not 0 <= length <= 4096:
             return None
         try:
             data = json.loads(self.rfile.read(length) or b'{}')
@@ -1703,12 +1706,12 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_POST(self):
-        parts = self.path.split('?')[0].strip('/').split('/') + ['']
-        mac, action = parts[1].lower(), parts[2]
         if self.headers.get('X-Wake') != '1':
             return self.reply(403, 'missing X-Wake header')
-        if parts[0] != 'wol' or len(parts) > 4 or action not in ('', 'hide', 'show', 'password'):
+        parts = self.path.split('?')[0].strip('/').split('/') + ['']
+        if parts[0] != 'wol' or not 3 <= len(parts) <= 4 or parts[2] not in ('', 'hide', 'show', 'password'):
             return self.reply(404, 'no such action')
+        mac, action = parts[1].lower(), parts[2]
         data = self.body()
         if data is None:
             return self.reply(400, 'the body must be a small JSON object')

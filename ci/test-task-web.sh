@@ -412,7 +412,7 @@ assert_eq "wol: no wol.json when it is off" no "$(test -e "$TMP/html/wol.json" &
 cp "$TMP/ip.saved" "$bin/ip"
 
 # The wake helper, on a socket of its own; the magic packet goes to a stub.
-if command -v python3 >/dev/null 2>&1 && curl --help all 2>/dev/null | grep -q unix-socket; then
+if command -v python3 >/dev/null 2>&1 && grep -q unix-socket <<<"$(curl --help all 2>/dev/null)"; then
   install -d "$TMP/wol-state"
   printf '{"devices":[{"mac":"aa:bb:cc:dd:ee:0f"},{"mac":"02:00:00:00:00:41"}]}\n' >"$TMP/wol.json"
   web_wol_script >"$TMP/wol.py"
@@ -426,6 +426,8 @@ if command -v python3 >/dev/null 2>&1 && curl --help all 2>/dev/null | grep -q u
   assert_eq "helper: ... sending its packet" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-sent" 2>/dev/null)"
   assert_eq "helper: not without the X-Wake header" 403 "$(wolreq http://x/wol/aa:bb:cc:dd:ee:0f)"
   assert_eq "helper: not a MAC that is not on the page" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/11:22:33:44:55:66)"
+  assert_eq "helper: not /wol/ without a MAC" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/)"
+  assert_eq "helper: not a path under an action" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/hide/x)"
   assert_eq "helper: not an unknown action" 404 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/eject)"
   assert_eq "helper: hides a device" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/hide)"
   assert_eq "helper: ... in its state folder" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-state/hidden" 2>/dev/null)"
