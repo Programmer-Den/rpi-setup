@@ -241,10 +241,10 @@ web_index_html() {
     background: var(--text); color: var(--bg); font-size: .85rem; white-space: nowrap;
     transform: translate(-50%, -100%);
   }
-  .row.wake { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; }
+  .row.wake { grid-template-columns: minmax(8em, 1fr) minmax(10em, 2fr) auto; }
   .row.wake.hidden { opacity: .6; }
   .acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-  .acts .state { margin-right: 4px; }
+  .acts .state { margin-right: 4px; max-width: 16em; }
   button { font: inherit; font-size: .9rem; padding: 5px 12px; border-radius: 8px; cursor: pointer;
     border: 1px solid var(--border); background: var(--bg); color: var(--text); }
   button:hover, button:focus-visible { border-color: var(--accent); }
@@ -871,9 +871,16 @@ web_index_html() {
     fetch('wol/' + d.mac + (action ? '/' + action : ''), {
       method: 'POST', headers: { 'X-Wake': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
     })
-      .then(function (r) { return r.text().then(function (t) { if (!r.ok) throw new Error(t || r.status); }); })
+      .then(function (r) {
+        return r.text().then(function (t) {
+          if (r.ok) return;
+          // The helper answers in plain text; anything else is an error page of nginx.
+          if (/^text\/plain/.test(r.headers.get('Content-Type') || '') && t) throw new Error(t);
+          throw new Error(r.status >= 502 && r.status <= 504 ? 'the wake service does not answer (' + r.status + ')' : 'HTTP ' + r.status);
+        });
+      })
       .then(done)
-      .catch(function (e) { wakeMsg[d.mac] = 'failed: ' + e.message; renderWake(wakeData); });
+      .catch(function (e) { wakeMsg[d.mac] = 'failed: ' + (e.message || 'no connection'); renderWake(wakeData); });
   }
   function say(d, text) {
     wakeMsg[d.mac] = text;
@@ -1379,7 +1386,8 @@ web_links_run() {
 
 RPI_WEB_WOL_SCRIPT=/usr/local/sbin/rpi-setup-wol
 RPI_WEB_WOL_UNIT=rpi-setup-wol
-RPI_WEB_WOL_SOCK_DIR=/run/rpi-setup-wol
+# Loopback only; native nginx and the container (host network) both reach it.
+RPI_WEB_WOL_ADDR=127.0.0.1:9199
 RPI_WEB_WOL_SNIPPET=/etc/nginx/snippets/rpi-setup-wol.conf
 RPI_WEB_WOL_SEEN=/var/lib/rpi-setup/wol-seen.tsv
 # Devices hidden on the page and password hashes; the wake helper keeps them
@@ -1518,14 +1526,14 @@ web_links_run_wol_entry() {
   sep=$',\n'
 }
 
-# The nginx lines that hand POST /wol/<mac> to the wake helper's socket.
+# The nginx lines that hand POST /wol/<mac> to the wake helper.
 web_wol_location() {
   web_wol_on || return 0
   cat <<EOS
 # Managed by rpi-setup (tasks/web.sh, WEB_WOL settings).
 location ^~ /wol/ {
     limit_except POST { deny all; }
-    proxy_pass http://unix:$RPI_WEB_WOL_SOCK_DIR/http.sock;
+    proxy_pass http://$RPI_WEB_WOL_ADDR;
 }
 EOS
 }
@@ -1570,11 +1578,8 @@ web_wol_install() {
     'Description=Wake-on-LAN buttons of the start page (tasks/web.sh)' \
     '' \
     '[Service]' \
-    "ExecStart=$RPI_WEB_WOL_SCRIPT $RPI_WEB_WOL_SOCK_DIR/http.sock $list" \
+    "ExecStart=$RPI_WEB_WOL_SCRIPT $RPI_WEB_WOL_ADDR $list" \
     'DynamicUser=yes' \
-    "RuntimeDirectory=${RPI_WEB_WOL_SOCK_DIR#/run/}" \
-    'RuntimeDirectoryMode=0755' \
-    'RuntimeDirectoryPreserve=yes' \
     "StateDirectory=$(basename "$(dirname "$RPI_WEB_WOL_HIDDEN")")" \
     'Restart=on-failure' \
     'NoNewPrivileges=yes' \
@@ -1592,6 +1597,9 @@ web_wol_install() {
     systemctl restart "$RPI_WEB_WOL_UNIT.service" 2>/dev/null || true
   fi
   systemctl enable --now "$RPI_WEB_WOL_UNIT.service"
+  sleep 1
+  systemctl is-active --quiet "$RPI_WEB_WOL_UNIT.service" ||
+    warn "The Wake-on-LAN helper is not running, so the Wake buttons fail; see: journalctl -u $RPI_WEB_WOL_UNIT"
 }
 
 # The wake helper (python3), for POST requests with the header "X-Wake: 1"
@@ -1760,8 +1768,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, 'sent')
 
 
-class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
+    allow_reuse_address = True
 
 
 if sys.argv[1:] == ['clear-passwords']:
@@ -1770,11 +1779,9 @@ if sys.argv[1:] == ['clear-passwords']:
         os.remove(PASSWORDS)
     print('Removed the password of %d device(s); every device can be woken without one again.' % count)
     sys.exit(0)
-SOCK, LIST = sys.argv[1], sys.argv[2]
-if os.path.exists(SOCK):
-    os.unlink(SOCK)
-server = Server(SOCK, Handler)
-os.chmod(SOCK, 0o666)  # nginx (www-data or the container's user) connects
+ADDR, LIST = sys.argv[1], sys.argv[2]
+host, _, port = ADDR.rpartition(':')
+server = Server((host, int(port)), Handler)
 server.serve_forever()
 EOS
 }
@@ -2258,6 +2265,4 @@ services:
         target: /etc/nginx/conf.d
         read_only: true
 EOF
-  # Short syntax: Docker creates the folder when the wake helper has not yet.
-  ! web_wol_on || printf '      - %s:%s\n' "$RPI_WEB_WOL_SOCK_DIR" "$RPI_WEB_WOL_SOCK_DIR"
 }

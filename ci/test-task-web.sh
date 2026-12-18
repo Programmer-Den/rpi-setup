@@ -184,11 +184,10 @@ bad_wol "wol: at most 50" "$(printf 'A | aa:bb:cc:dd:ee:ff;%.0s' {1..51})" 'at m
 assert_eq "wol: on by default (WEB_WOL_SCAN empty means yes)" on "$(WEB_WOL_SCAN='' WEB_WOL='' web_wol_on && echo on || echo off)"
 assert_eq "wol: off with no devices and WEB_WOL_SCAN=no" off "$(WEB_WOL_SCAN=no WEB_WOL=' ; ' web_wol_on && echo on || echo off)"
 assert_eq "wol: on with devices and WEB_WOL_SCAN=no" on "$(WEB_WOL_SCAN=no WEB_WOL='A | aa:bb:cc:dd:ee:ff' web_wol_on && echo on || echo off)"
-assert_contains "wol: nginx hands /wol/ to the helper's socket" "proxy_pass http://unix:/run/rpi-setup-wol/http.sock;" "$(WEB_WOL_SCAN=yes web_wol_location)"
+assert_contains "wol: nginx hands /wol/ to the helper on loopback" "proxy_pass http://127.0.0.1:9199;" "$(WEB_WOL_SCAN=yes web_wol_location)"
 assert_eq "wol: no nginx lines when off" "" "$(WEB_WOL_SCAN=no WEB_WOL='' web_wol_location)"
 WEB_IMAGE=nginx:stable-alpine
-assert_contains "wol: the container gets the socket folder" "      - /run/rpi-setup-wol:/run/rpi-setup-wol" "$(WEB_WOL_SCAN=yes web_container_compose /opt/web web)"
-assert_lacks "wol: ... only when on" "rpi-setup-wol" "$(WEB_WOL_SCAN=no WEB_WOL='' web_container_compose /opt/web web)"
+assert_lacks "wol: the container needs no mount for the helper (host network)" "rpi-setup-wol" "$(WEB_WOL_SCAN=yes web_container_compose /opt/web web)"
 assert_contains "wol: the container's site includes wol.inc" "include /etc/nginx/conf.d/wol.inc;" "$(web_container_site 80)"
 # The native default site gets the include line once, after server_name.
 printf 'server {\n\tlisten 80 default_server;\n\tserver_name _;\n\tlocation / {\n\t}\n}\n' >"$TMP/site"
@@ -416,16 +415,17 @@ run_links
 assert_eq "wol: no wol.json when it is off" no "$(test -e "$TMP/html/wol.json" && echo yes || echo no)"
 cp "$TMP/ip.saved" "$bin/ip"
 
-# The wake helper, on a socket of its own; the magic packet goes to a stub.
-if command -v python3 >/dev/null 2>&1 && grep -q unix-socket <<<"$(curl --help all 2>/dev/null)"; then
+# The wake helper, on a loopback port of its own; the magic packet goes to a stub.
+if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   install -d "$TMP/wol-state"
+  wolport=$((20000 + RANDOM % 20000))
   printf '{"devices":[{"mac":"aa:bb:cc:dd:ee:0f"},{"mac":"02:00:00:00:00:41"}]}\n' >"$TMP/wol.json"
   web_wol_script >"$TMP/wol.py"
   sed -i 's/^def wake(mac):/def wake(mac):\n    open(os.environ["WOL_SENT"], "a").write(mac + "\\n")\n    return\n\ndef unused(mac):/' "$TMP/wol.py"
-  WOL_SENT="$TMP/wol-sent" STATE_DIRECTORY="$TMP/wol-state" python3 "$TMP/wol.py" "$TMP/wol.sock" "$TMP/wol.json" 2>"$TMP/wol.log" &
+  WOL_SENT="$TMP/wol-sent" STATE_DIRECTORY="$TMP/wol-state" python3 "$TMP/wol.py" "127.0.0.1:$wolport" "$TMP/wol.json" 2>"$TMP/wol.log" &
   wolpid=$!
-  for _ in $(seq 50); do [[ -S "$TMP/wol.sock" ]] && break; sleep 0.1; done
-  wolreq() { curl -s -o /dev/null -w '%{http_code}' --unix-socket "$TMP/wol.sock" -X POST "$@"; }
+  for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$wolport/" && break; sleep 0.1; done
+  wolreq() { curl -s -o /dev/null -w '%{http_code}' -X POST "${@/http:\/\/x\//http://127.0.0.1:$wolport/}"; }
   wolpw() { wolreq -H 'X-Wake: 1' -d "$2" "http://x/wol/02:00:00:00:00:41$1"; }
   assert_eq "helper: wakes a device of wol.json" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f)"
   assert_eq "helper: ... sending its packet" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-sent" 2>/dev/null)"
@@ -438,7 +438,8 @@ if command -v python3 >/dev/null 2>&1 && grep -q unix-socket <<<"$(curl --help a
   assert_eq "helper: ... in its state folder" aa:bb:cc:dd:ee:0f "$(cat "$TMP/wol-state/hidden" 2>/dev/null)"
   assert_eq "helper: shows it again" 200 "$(wolreq -H 'X-Wake: 1' http://x/wol/aa:bb:cc:dd:ee:0f/show)"
   assert_eq "helper: ... emptying the list" "" "$(cat "$TMP/wol-state/hidden" 2>/dev/null)"
-  assert_eq "helper: the socket is open to nginx's user" 666 "$(stat -c %a "$TMP/wol.sock")"
+  assert_contains "helper: an error is plain text (the page tells it from nginx's error pages)" "text/plain" \
+    "$(curl -s -D - -o /dev/null -X POST "http://127.0.0.1:$wolport/wol/aa:bb:cc:dd:ee:0f")"
   assert_eq "password: a device without one wakes without one" 200 "$(wolpw '' '{}')"
   assert_eq "password: the first one is set without a current one" 200 "$(wolpw /password '{"new":"s3cret"}')"
   assert_contains "password: ... stored as a hash, not in plain text" "pbkdf2-sha256\$" "$(cat "$TMP/wol-state/passwords")"
@@ -460,7 +461,7 @@ if command -v python3 >/dev/null 2>&1 && grep -q unix-socket <<<"$(curl --help a
   kill "$wolpid" 2>/dev/null || true
   wait "$wolpid" 2>/dev/null || true
 else
-  skip "helper: python3 or curl --unix-socket not available"
+  skip "helper: python3 or curl not available"
 fi
 
 printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/docker"

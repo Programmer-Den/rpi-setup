@@ -45,8 +45,10 @@ sudo bash setup.sh web
   page ([below](#updates)). `update.sh` also starts it when it is done.
 - With `WEB_WOL` set or `WEB_WOL_SCAN=yes`: the wake helper
   `/usr/local/sbin/rpi-setup-wol` (Python) and its `rpi-setup-wol.service`,
-  listening on the socket `/run/rpi-setup-wol/http.sock`; nginx hands
-  `POST /wol/...` to it. For the native nginx the default site gets one
+  listening on `127.0.0.1:9199` (loopback only, so native nginx and the
+  container, which uses the host network, both reach it); nginx hands
+  `POST /wol/...` to it. If **Wake** says "the wake service does not
+  answer", check `systemctl status rpi-setup-wol`. For the native nginx the default site gets one
   `include /etc/nginx/snippets/rpi-setup-wol.conf;` line; the container's
   site includes `/opt/web/conf/wol.inc`. The timer writes `wol.json` and
   remembers seen devices in `/var/lib/rpi-setup/wol-seen.tsv`; hidden devices
