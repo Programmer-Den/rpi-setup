@@ -112,6 +112,9 @@ assert_contains "ruleset: Docker port limited for IPv6" 'meta nfproto ipv6 ct st
 rs="$(firewall_ruleset "22" "" "9393/tcp" "192.168.1.0/24" "9393/tcp")"
 assert_contains "ruleset: Docker port without an IPv6 subnet is closed for IPv6" 'meta nfproto ipv6 ct status dnat meta l4proto tcp ct original proto-dst { 9393 } drop' "$rs"
 
+rs="$(firewall_ruleset "22" "9000/tcp" "8090/tcp 9000/tcp" "192.168.1.0/24" "8090/tcp 9000/tcp")"
+assert_contains "ruleset: an open Docker port is not limited by the forward chain" 'proto-dst { 8090 } ct original ip saddr' "$rs"
+assert_contains "ruleset: an open Docker port is accepted from anyone" 'tcp dport { 9000 } accept' "$rs"
 rs="$(firewall_ruleset "22" "" "" "")"
 assert_lacks "ruleset: no empty sets" "{ }" "$rs"
 assert_lacks "ruleset: no empty sets (two spaces)" "{  }" "$rs"
