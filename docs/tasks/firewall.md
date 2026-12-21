@@ -16,7 +16,7 @@ task's ports are opened. It looks at what is installed when it runs.
 |---------|---------|---------|
 | `FIREWALL_SSH_PORT` | `22` | SSH port, always allowed. Every port of sshd's configuration (`sshd -T`), every port sshd listens on and the port of `ssh.socket` (a socket-activated sshd) are allowed too, so a wrong value cannot lock you out. |
 | `FIREWALL_AUTO_PORTS` | `yes` | Open the ports of the installed rpi-setup services (table below). `no`: only SSH and `FIREWALL_EXTRA_PORTS`. |
-| `FIREWALL_EXTRA_PORTS` | none | More ports open to anyone, as `port/proto` or `from-to/proto`, e.g. `8123/tcp 1900/udp`. |
+| `FIREWALL_EXTRA_PORTS` | none | More ports open to anyone, as `port/proto` or `from-to/proto`, e.g. `8123/tcp 1900/udp`. A port of the LAN services named exactly, such as one app's `9000/tcp`, is then open to anyone, while `FIREWALL_ALLOW_FROM` still limits the others. |
 | `FIREWALL_ALLOW_FROM` | empty: this Pi's own networks | Subnets allowed to reach the LAN services (table below), e.g. `192.168.1.0/24`; several separated by spaces. Empty: the subnets of the Pi's network interfaces (not Docker's), plus IPv6 link-local (`fe80::/10`) and unique local (`fc00::/7`) addresses; the task prints what it found. `any`: anyone. |
 
 ## What gets opened

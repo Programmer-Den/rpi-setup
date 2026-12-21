@@ -222,10 +222,17 @@ firewall_ruleset() {
     for c in $allow; do
       if [[ "$c" == *:* ]]; then v6+="${v6:+, }$c"; else v4+="${v4:+, }$c"; fi
     done
-    # A port that is open to anyone anyway needs no extra rule.
+    # A port that is open to anyone anyway needs no extra rule, and the
+    # forward chain must not drop it either (FIREWALL_EXTRA_PORTS opens one
+    # app's port this way while the others stay LAN only).
     for s in $lan; do
       [[ " $open " == *" $s "* ]] || lan_only+=" $s"
     done
+    local d kept=""
+    for d in $dlan; do
+      [[ " $open " == *" $d "* ]] || kept+=" $d"
+    done
+    dlan="$kept"
   fi
 
   cat <<EOF
