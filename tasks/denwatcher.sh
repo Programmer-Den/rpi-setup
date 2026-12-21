@@ -18,7 +18,7 @@ denwatcher_country_unset=/run/wifi-country-unset
 # The country codes raspi-config offers (from tzdata).
 denwatcher_iso3166=/usr/share/zoneinfo/iso3166.tab
 
-# denwatcher_compose IMAGE PORT [ROUTERS] [DOCKER_DIR] [ADDONS] [RETENTION_DAYS] [STATUS_PORT] [AWAY_PORT AWAY_HOST [AWAY_PUBLIC_PORT]]
+# denwatcher_compose IMAGE PORT [ROUTERS] [DOCKER_DIR] [ADDONS] [RETENTION_DAYS] [STATUS_PORT] [AWAY_PORT AWAY_HOST [AWAY_PUBLIC_PORT]] [ROUTER_ADDON]
 # - the compose file:
 # the host's /proc and /sys read-only (gopsutil reads them through
 # HOST_PROC/HOST_SYS), the website on PORT (the container listens on 9393),
@@ -37,7 +37,9 @@ denwatcher_iso3166=/usr/share/zoneinfo/iso3166.tab
 # container serves it on 9444, over HTTPS), which the phones and laptops send
 # their usage to from the internet at AWAY_HOST and AWAY_PUBLIC_PORT (default
 # AWAY_PORT), the port the router forwards. Its certificate key is kept in the
-# history database, so it stays the same over updates.
+# history database, so it stays the same over updates. With ROUTER_ADDON
+# (non-empty) the router add-on reads ROUTERS instead, see
+# denwatcher_compose_router, and the website gets no router password.
 denwatcher_compose() {
   local addon with_addons=""
   [[ -z "${4:-}${5:-}" ]] || with_addons=1
@@ -62,8 +64,12 @@ EOF2
       HOST_PROC: /host/proc
       HOST_SYS: /host/sys
       HUB_ROUTERS: "${3:-}"
-      ROUTER_PASSWORDS_FILE: /run/secrets/router-passwords
 EOF2
+  if [[ -n "${11:-}" ]]; then
+    echo "      ROUTERS_DIR: /routers"
+  else
+    echo "      ROUTER_PASSWORDS_FILE: /run/secrets/router-passwords"
+  fi
   [[ -z "${6:-}" ]] || echo "      RETENTION_DAYS: \"$6\""
   # The gateway task's route to the status page reaches it from Docker's
   # networks (172.16.0.0/12), which only the Pi itself does: the page counts
@@ -74,7 +80,13 @@ EOF2
   cat <<EOF2
     volumes:
       - data:/data
-      - ./router-secrets:/run/secrets:ro
+EOF2
+  if [[ -n "${11:-}" ]]; then
+    echo "      - routers:/routers:ro"
+  else
+    echo "      - ./router-secrets:/run/secrets:ro"
+  fi
+  cat <<EOF2
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /etc/localtime:/etc/localtime:ro
@@ -89,9 +101,18 @@ EOF2
 EOF2
   [[ -z "${4:-}" ]] || denwatcher_compose_containers "$1" "$4"
   for addon in ${5:-}; do denwatcher_compose_addon "$1" "$addon"; done
+  [[ -z "${11:-}" ]] || denwatcher_compose_router "$1" "${3:-}"
   cat <<EOF2
 volumes:
   data:
+EOF2
+  # In memory only: the routers' newest readings, open to everyone like
+  # addons (mode 1777).
+  [[ -z "${11:-}" ]] || cat <<EOF2
+  routers:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
 EOF2
   # In memory only: the add-ons' newest values. A new tmpfs is open to
   # everyone (mode 1777), so the non-root users can write and read it.
@@ -101,6 +122,46 @@ EOF2
       type: tmpfs
       device: tmpfs
 EOF2
+}
+
+# denwatcher_compose_router IMAGE ROUTERS - the router add-on's service: it
+# reads the routers ROUTERS names with their passwords from router-secrets/,
+# which only it mounts, and writes their readings to the in-memory routers
+# volume the website reads. So the website, whose status page and away port
+# can face the internet, never holds a router's admin login. It needs the
+# network (the routers' web interfaces) but publishes no port, and runs as
+# the image's non-root user without any capability or writable file system.
+denwatcher_compose_router() {
+  cat <<EOF2
+  den-watcher-router:
+    image: "$1"
+    container_name: den-watcher-router
+    restart: unless-stopped
+    entrypoint: ["/den-watcher-router"]
+    environment:
+      HUB_ROUTERS: "$2"
+      ROUTER_PASSWORDS_FILE: /run/secrets/router-passwords
+      ROUTERS_DIR: /routers
+    volumes:
+      - routers:/routers
+      - ./router-secrets:/run/secrets:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+EOF2
+}
+
+# denwatcher_has_router_addon IMAGE - true if the pulled IMAGE holds the
+# router add-on's program, which Den-Watcher's images from the release with
+# it on do; older ones keep reading the routers in the website.
+denwatcher_has_router_addon() {
+  local id found=1
+  id="$(docker create --network none --entrypoint /den-watcher-router "$1" 2>/dev/null)" || return 1
+  docker cp "$id:/den-watcher-router" - >/dev/null 2>&1 && found=0
+  docker rm -f "$id" >/dev/null 2>&1 || true
+  return "$found"
 }
 
 # denwatcher_compose_containers IMAGE DOCKER_DIR - the containers add-on's
@@ -498,17 +559,29 @@ run_denwatcher() {
     fi
   done
 
-  local dir name=den-watcher changed=0
+  local dir name=den-watcher changed=0 router_addon=""
   dir="$(container_dir denwatcher)"
   install -m 0755 -d "$dir" "$dir/router-secrets"
-  if denwatcher_compose "$DENWATCHER_IMAGE" "$DENWATCHER_PORT" "${DENWATCHER_ROUTERS:-}" "$docker_dir" "$addons" "$DENWATCHER_RETENTION_DAYS" "$DENWATCHER_STATUS_PORT" \
-    "$DENWATCHER_AWAY_PORT" "$DENWATCHER_AWAY_PUBLIC_HOST" "$DENWATCHER_AWAY_PUBLIC_PORT" | write_if_changed "$dir/docker-compose.yml" 0644; then
+  # The compose file as it stands, then again once the pulled image shows
+  # whether it has the router add-on (the same image either way, so the
+  # pull needs only the first).
+  local -a compose=(denwatcher_compose "$DENWATCHER_IMAGE" "$DENWATCHER_PORT" "${DENWATCHER_ROUTERS:-}" "$docker_dir" "$addons" "$DENWATCHER_RETENTION_DAYS"
+    "$DENWATCHER_STATUS_PORT" "$DENWATCHER_AWAY_PORT" "$DENWATCHER_AWAY_PUBLIC_HOST" "$DENWATCHER_AWAY_PUBLIC_PORT")
+  [[ ! -f "$dir/docker-compose.yml" ]] || ! grep -q 'den-watcher-router:' "$dir/docker-compose.yml" || router_addon=1
+  if "${compose[@]}" "$router_addon" | write_if_changed "$dir/docker-compose.yml" 0644; then
     changed=1
   fi
 
   # The pull comes before the Pi is changed (the radio, the passwords
   # file), so a wrong image or no network stops the run with nothing done.
   container_pull "$dir"
+  router_addon=""
+  if [[ -n "${DENWATCHER_ROUTERS:-}" ]] && denwatcher_has_router_addon "$DENWATCHER_IMAGE"; then
+    router_addon=1
+  fi
+  if "${compose[@]}" "$router_addon" | write_if_changed "$dir/docker-compose.yml" 0644; then
+    changed=1
+  fi
 
   if [[ " $addons " == *" wifi "* && $wifi_radio -eq 1 ]]; then
     denwatcher_wifi_radio "$DENWATCHER_WIFI_COUNTRY"
@@ -542,6 +615,10 @@ run_denwatcher() {
   if [[ -n "$docker_dir" ]] && ! container_wait_stable den-watcher-containers; then
     docker logs --tail 30 den-watcher-containers 2>&1 | sed 's/^/    /' >&2 || true
     warn "The containers add-on does not stay up, so Den-Watcher shows no containers; its last log lines are above"
+  fi
+  if [[ -n "$router_addon" ]] && ! container_wait_stable den-watcher-router; then
+    docker logs --tail 30 den-watcher-router 2>&1 | sed 's/^/    /' >&2 || true
+    warn "The router add-on does not stay up, so Den-Watcher shows the routers as not answering; its last log lines are above"
   fi
   for addon in $addons; do
     container_wait_stable "den-watcher-$addon" && continue
