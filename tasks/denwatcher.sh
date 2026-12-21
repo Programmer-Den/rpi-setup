@@ -565,10 +565,10 @@ run_denwatcher() {
   # The compose file as it stands, then again once the pulled image shows
   # whether it has the router add-on (the same image either way, so the
   # pull needs only the first).
-  local -a compose=(denwatcher_compose "$DENWATCHER_IMAGE" "$DENWATCHER_PORT" "${DENWATCHER_ROUTERS:-}" "$docker_dir" "$addons" "$DENWATCHER_RETENTION_DAYS"
+  local -a compose_cmd=(denwatcher_compose "$DENWATCHER_IMAGE" "$DENWATCHER_PORT" "${DENWATCHER_ROUTERS:-}" "$docker_dir" "$addons" "$DENWATCHER_RETENTION_DAYS"
     "$DENWATCHER_STATUS_PORT" "$DENWATCHER_AWAY_PORT" "$DENWATCHER_AWAY_PUBLIC_HOST" "$DENWATCHER_AWAY_PUBLIC_PORT")
   [[ ! -f "$dir/docker-compose.yml" ]] || ! grep -q 'den-watcher-router:' "$dir/docker-compose.yml" || router_addon=1
-  if "${compose[@]}" "$router_addon" | write_if_changed "$dir/docker-compose.yml" 0644; then
+  if "${compose_cmd[@]}" "$router_addon" | write_if_changed "$dir/docker-compose.yml" 0644; then
     changed=1
   fi
 
@@ -579,7 +579,7 @@ run_denwatcher() {
   if [[ -n "${DENWATCHER_ROUTERS:-}" ]] && denwatcher_has_router_addon "$DENWATCHER_IMAGE"; then
     router_addon=1
   fi
-  if "${compose[@]}" "$router_addon" | write_if_changed "$dir/docker-compose.yml" 0644; then
+  if "${compose_cmd[@]}" "$router_addon" | write_if_changed "$dir/docker-compose.yml" 0644; then
     changed=1
   fi
 
