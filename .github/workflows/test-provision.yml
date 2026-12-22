@@ -200,6 +200,7 @@ jobs:
               - setup.sh
               - lib/**
               - tasks/**
+              - templates/web/**
               - config/**
               - host/flash.sh
               - ci/provision.sh
