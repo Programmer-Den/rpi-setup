@@ -65,6 +65,20 @@ assert_contains "away port: public name for the phones" 'AWAY_PUBLIC_HOST: "home
 assert_contains "away port: public port defaults to its port" 'AWAY_PUBLIC_PORT: "9444"' "$away"
 assert_contains "away port: router's outside port" 'AWAY_PUBLIC_PORT: "443"' \
   "$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 '' '' '' '' '' 9444 home.example.org 443)"
+router="$(denwatcher_compose ghcr.io/programmer-den/den-watcher:1.2.3 8090 'Box=asus:admin@192.168.1.1' '' '' '' 9443 9444 home.example.org '' 1)"
+assert_contains "router add-on: its own service" $'den-watcher-router:\n    image: "ghcr.io/programmer-den/den-watcher:1.2.3"\n    container_name: den-watcher-router\n    restart: unless-stopped\n    entrypoint: ["/den-watcher-router"]' "$router"
+assert_contains "router add-on: reads the routers" $'entrypoint: ["/den-watcher-router"]\n    environment:\n      HUB_ROUTERS: "Box=asus:admin@192.168.1.1"\n      ROUTER_PASSWORDS_FILE: /run/secrets/router-passwords\n      ROUTERS_DIR: /routers' "$router"
+assert_eq "router add-on: only it mounts the passwords" 1 "$(grep -c 'router-secrets' <<<"$router")"
+assert_contains "router add-on: the website reads the routers' folder" $'      ROUTERS_DIR: /routers\n      STATUS_ADDR' "$router"
+assert_contains "router add-on: the website mounts it read-only" "routers:/routers:ro" "$router"
+assert_eq "router add-on: no passwords file for the website" 1 "$(grep -c 'ROUTER_PASSWORDS_FILE' <<<"$router")"
+assert_contains "router add-on: the routers' folder in memory" $'  routers:\n    driver_opts:\n      type: tmpfs' "$router"
+assert_lacks "router add-on: not without the flag" "den-watcher-router" "$out"
+docker() { case "$1" in create) echo cid ;; cp) [[ "$2" == cid:/den-watcher-router ]] ;; rm) : ;; *) return 1 ;; esac; }
+assert_ok "router add-on: found in an image with its program" denwatcher_has_router_addon ghcr.io/programmer-den/den-watcher:1.2.3
+docker() { case "$1" in create) echo cid ;; cp) return 1 ;; rm) : ;; *) return 1 ;; esac; }
+assert_fails "router add-on: not in an older image" denwatcher_has_router_addon ghcr.io/programmer-den/den-watcher:1.2.3
+unset -f docker
 assert_ok "public host: dynamic DNS name" denwatcher_public_host home.example.org
 assert_ok "public host: public IPv4 address" denwatcher_public_host 203.0.113.7
 for host in '' 192.168.60.9 10.0.0.1 172.20.1.1 127.0.0.1 100.64.0.1 192.168.1 localhost 'a..b' '-a.org' 'http://a.org' 'a.org:9444' 'a"b' 300.1.1.1; do
@@ -271,6 +285,16 @@ rm -f "$TMP/calls"
   denwatcher_wifi_radio() { echo "radio $1" >>"$TMP/calls"; }
   run_denwatcher ) >/dev/null 2>&1
 assert_lacks "radio: left as it is when the wifi add-on is left out" "radio" "$(cat "$TMP/calls")"
+# With routers and an image that has the router add-on, it reads them.
+rm -f "$TMP/waited"
+# shellcheck disable=SC2329 # called by run_denwatcher
+( DENWATCHER_ROUTERS='Box=upnp:192.168.1.1' DENWATCHER_ADDONS=none
+  denwatcher_has_router_addon() { return 0; }
+  run_denwatcher ) >/dev/null 2>&1
+assert_contains "router add-on: in the compose file with routers" "den-watcher-router:" "$(cat "$compose")"
+assert_contains "router add-on: checked to stay up" "den-watcher-router" "$(cat "$TMP/waited")"
+( DENWATCHER_ROUTERS='Box=upnp:192.168.1.1' DENWATCHER_ADDONS=none; run_denwatcher ) >/dev/null 2>&1
+assert_lacks "router add-on: not with an older image" "den-watcher-router" "$(cat "$compose")"
 # A pull that fails changes nothing on the Pi: no radio, no passwords file.
 rm -f "$TMP/calls" "$TMP/opt/denwatcher/router-secrets/router-passwords"
 # shellcheck disable=SC2329 # called by run_denwatcher

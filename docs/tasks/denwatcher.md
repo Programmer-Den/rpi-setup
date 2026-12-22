@@ -46,6 +46,15 @@ shown and it is taken down again.
   passwords, one `name=password` per line, readable only by root and the
   container's user (65532); removed when there are none. A changed file
   restarts the container.
+- With `DENWATCHER_ROUTERS` and an image that has Den-Watcher's router
+  add-on (`/den-watcher-router`, from the release with it on), the
+  `den-watcher-router` container reads the routers and hands their readings
+  over in the in-memory Docker volume `denwatcher_routers`. Only it mounts
+  `router-secrets/`, so the `den-watcher` container, whose status page and
+  away port can face the internet, holds no router password. It runs as the
+  image's non-root user without capabilities or a writable file system and
+  publishes no port. With an older image the website reads the routers
+  itself, as before.
 - The Docker volume `denwatcher_data` with the history, kept when the
   container is updated or recreated.
 - The `den-watcher` container, restarting on its own. It listens on 9393
